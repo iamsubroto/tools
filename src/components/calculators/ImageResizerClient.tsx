@@ -7,6 +7,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from "react";
 import Image from "next/image";
 import {
@@ -20,6 +21,7 @@ import {
   Download,
   Eye,
   FileImage,
+  FolderOpen,
   Info,
   Maximize2,
   RefreshCw,
@@ -34,6 +36,7 @@ import {
   deduplicateResizedName,
   DEFAULT_LOSSY_QUALITY,
   detectSupportedImageFormat,
+  detectSupportedImageFormatAsync,
   formatBytesCompact,
   MAX_LOSSY_QUALITY,
   MAX_RESIZE_DIMENSION,
@@ -69,7 +72,13 @@ interface ResizeQueueItem {
   result: SameFormatResizeResult | null;
   resultUrl: string | null;
   errorMessage: string | null;
+  errorCode: string | null;
 }
+
+const subscribeNoop = () => () => {};
+const getIsAndroidSnapshot = () =>
+  typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
+const getIsAndroidServerSnapshot = () => false;
 
 const PERCENT_CHIPS = [25, 50, 75, 100] as const;
 const TARGET_KB_CHIPS = [60, 100, 200, 500] as const;
@@ -126,9 +135,25 @@ export function ImageResizerClient() {
   const allowEnlargeId = useId();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const deviceFileInputRef = useRef<HTMLInputElement | null>(null);
   const activeUrlsRef = useRef<Set<string>>(new Set());
   const runIdRef = useRef(0);
   const itemsRef = useRef<ResizeQueueItem[]>([]);
+
+  const isAndroid = useSyncExternalStore(
+    subscribeNoop,
+    getIsAndroidSnapshot,
+    getIsAndroidServerSnapshot
+  );
+
+  // Clear `<input type="file">` ONLY right before opening a new picker—never during/after `onChange`,
+  // which can revoke Android `content://` URI handles before async reads finish.
+  const openFilePicker = useCallback((useDeviceFiles = false) => {
+    const input = useDeviceFiles ? deviceFileInputRef.current : fileInputRef.current;
+    if (!input) return;
+    input.value = "";
+    input.click();
+  }, []);
 
   // Resize settings state
   const [mode, setMode] = useState<ResizeInputMode>("dimensions");
@@ -360,7 +385,7 @@ export function ImageResizerClient() {
         setItems((prev) =>
           prev.map((it) =>
             it.id === target.id
-              ? { ...it, status: "resizing", errorMessage: null }
+              ? { ...it, status: "resizing", errorMessage: null, errorCode: null }
               : it
           )
         );
@@ -385,6 +410,7 @@ export function ImageResizerClient() {
                 result,
                 resultUrl: nextUrl,
                 errorMessage: null,
+                errorCode: null,
               };
             })
           );
@@ -402,8 +428,8 @@ export function ImageResizerClient() {
             );
           } else if (code === "FILE_UNREADABLE") {
             friendlyError = t(
-              "Your mobile browser could not read this file. If it is stored in Google Photos or Drive, save it to your phone first and try again.",
-              "মোবাইল ব্রাউজার ফাইলটি পড়তে পারেনি। ছবিটি Google Photos বা ক্লাউডে থাকলে প্রথমে ফোনে সেভ করে আবার চেষ্টা করুন।"
+              "Android Photo Picker did not allow reading this file. Tap 'Browse Device Files' below to pick it from My Files / Internal Storage.",
+              "অ্যান্ড্রয়েড ফটো পিকার থেকে এই ফাইলটি পড়া যায়নি। নিচের 'ডিভাইস ফাইল থেকে বেছে নিন' বাটনে ট্যাপ করে My Files / Downloads থেকে ছবিটি বেছে নিন।"
             );
           } else if (code === "CANVAS_UNAVAILABLE" || code === "ENCODE_FAILED") {
             friendlyError = t(
@@ -418,6 +444,7 @@ export function ImageResizerClient() {
                     ...it,
                     status: "error",
                     errorMessage: friendlyError,
+                    errorCode: code || "UNKNOWN",
                   }
                 : it
             )
@@ -434,18 +461,27 @@ export function ImageResizerClient() {
   );
 
   const handleIncomingFiles = useCallback(
-    async (fileList: FileList | File[], onFilesCaptured?: () => void) => {
+    async (fileList: FileList | File[]) => {
       const incoming = Array.from(fileList);
-      if (incoming.length === 0) {
-        onFilesCaptured?.();
-        return;
-      }
+      if (incoming.length === 0) return;
 
       const accepted: Array<{ file: File; format: ImageFormatInfo }> = [];
       const rejected: string[] = [];
 
       for (const file of incoming) {
-        const fmt = detectSupportedImageFormat(file);
+        const mime = file.type.trim().toLowerCase();
+        // Skip clearly non-image files (e.g. videos/PDFs from unrestricted Android file manager)
+        if (
+          mime &&
+          !mime.startsWith("image/") &&
+          mime !== "application/octet-stream"
+        ) {
+          rejected.push(file.name || "Unknown file");
+          continue;
+        }
+        const fmt =
+          detectSupportedImageFormat(file) ??
+          (await detectSupportedImageFormatAsync(file));
         if (fmt) {
           accepted.push({ file, format: fmt });
         } else {
@@ -454,21 +490,14 @@ export function ImageResizerClient() {
       }
 
       setRejectedNames(rejected);
-      if (accepted.length === 0) {
-        onFilesCaptured?.();
-        return;
-      }
+      if (accepted.length === 0) return;
 
-      // Snapshot picked files into memory BEFORE clearing `<input type="file">`.
-      // Prevents Android Chrome / Samsung Internet `content://` URI invalidation.
+      // Snapshot picked files into memory with multi-method read + Android retry delays
+      // so subsequent "Resize all" clicks never lose access to Android `content://` URIs.
       const snapshotted: Array<{ file: File; format: ImageFormatInfo }> = [];
-      try {
-        for (const entry of accepted) {
-          const stableFile = await snapshotImageFile(entry.file);
-          snapshotted.push({ file: stableFile, format: entry.format });
-        }
-      } finally {
-        onFilesCaptured?.();
+      for (const entry of accepted) {
+        const stableFile = await snapshotImageFile(entry.file);
+        snapshotted.push({ file: stableFile, format: entry.format });
       }
 
       const newItems: ResizeQueueItem[] = snapshotted.map(({ file, format }) => ({
@@ -482,6 +511,7 @@ export function ImageResizerClient() {
         result: null,
         resultUrl: null,
         errorMessage: null,
+        errorCode: null,
       }));
 
       setItems((prev) => [...prev, ...newItems]);
@@ -533,6 +563,7 @@ export function ImageResizerClient() {
       ...it,
       status: "queued" as const,
       errorMessage: null,
+      errorCode: null,
     }));
     setItems(reset);
     void processBatch(reset, currentOptions, settingsSignature);
@@ -572,6 +603,7 @@ export function ImageResizerClient() {
       return [];
     });
     if (fileInputRef.current) fileInputRef.current.value = "";
+    if (deviceFileInputRef.current) deviceFileInputRef.current.value = "";
   };
 
   const completedItems = useMemo(
@@ -1146,11 +1178,11 @@ export function ImageResizerClient() {
               "Upload JPG, PNG, or WebP images by clicking or dragging and dropping",
               "JPG, PNG বা WebP ছবি আপলোড করতে ক্লিক করুন বা ড্র্যাগ অ্যান্ড ড্রপ করুন"
             )}
-            onClick={() => fileInputRef.current?.click()}
+            onClick={() => openFilePicker(false)}
             onKeyDown={(e) => {
               if (e.key === "Enter" || e.key === " ") {
                 e.preventDefault();
-                fileInputRef.current?.click();
+                openFilePicker(false);
               }
             }}
             onDragOver={(e) => {
@@ -1183,23 +1215,41 @@ export function ImageResizerClient() {
                 : "border-slate-300 bg-white hover:border-emerald-400 hover:bg-slate-50/80 dark:border-slate-700 dark:bg-slate-900 dark:hover:border-emerald-500/60 dark:hover:bg-slate-800/50"
             }`}
           >
+            {/* On Android, omit `accept` so Chromium skips the restrictive ACTION_PICK_IMAGES
+                Photo Picker (`content://media/picker/...`) which throws NotReadableError on Samsung One UI / Android 14. */}
             <input
               ref={fileInputRef}
               id={fileInputId}
               type="file"
               multiple
-              accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+              accept={
+                isAndroid
+                  ? undefined
+                  : "image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+              }
               onClick={(e) => e.stopPropagation()}
               onChange={(e) => {
-                const input = e.currentTarget;
-                if (input.files && input.files.length > 0) {
-                  const picked = Array.from(input.files);
-                  void handleIncomingFiles(picked, () => {
-                    input.value = "";
-                  });
+                const files = e.currentTarget.files;
+                if (files && files.length > 0) {
+                  void handleIncomingFiles(Array.from(files));
                 }
               }}
               className="sr-only"
+            />
+            <input
+              ref={deviceFileInputRef}
+              type="file"
+              multiple
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => {
+                const files = e.currentTarget.files;
+                if (files && files.length > 0) {
+                  void handleIncomingFiles(Array.from(files));
+                }
+              }}
+              className="sr-only"
+              aria-hidden="true"
+              tabIndex={-1}
             />
 
             <span
@@ -1487,10 +1537,24 @@ export function ImageResizerClient() {
                         )}
 
                         {item.status === "error" && (
-                          <p className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-600 dark:text-rose-400">
-                            <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                            {item.errorMessage}
-                          </p>
+                          <div className="space-y-2">
+                            <p className="inline-flex items-start gap-1.5 text-xs font-medium text-rose-600 dark:text-rose-400">
+                              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                              <span>{item.errorMessage}</span>
+                            </p>
+                            {item.errorCode === "FILE_UNREADABLE" && (
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={() => openFilePicker(true)}
+                                  className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+                                >
+                                  <FolderOpen className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                                  {t("Browse Device Files", "ডিভাইস ফাইল থেকে বেছে নিন")}
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         )}
 
                         {item.status === "done" && item.result && (

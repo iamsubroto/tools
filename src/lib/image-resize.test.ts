@@ -6,7 +6,9 @@ import {
   computeResizePlan,
   dataUrlToBlob,
   deduplicateResizedName,
+  detectFormatFromHeaderBytes,
   detectSupportedImageFormat,
+  detectSupportedImageFormatAsync,
   fitDimensionsWithinCanvasLimits,
   isHeifHeader,
   normalizeAsciiDigits,
@@ -269,5 +271,21 @@ describe("mobile browser safeguards & fallbacks", () => {
     expect(copy.name).toBe("cam.jpg");
     expect(copy.type).toBe("image/jpeg");
     expect(copy.size).toBe(4);
+  });
+
+  it("detects JPEG, PNG, and WebP from raw magic bytes for extensionless Android files", async () => {
+    const jpgBytes = new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+    const pngBytes = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+    const webpBytes = new Uint8Array([
+      0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+    ]);
+    expect(detectFormatFromHeaderBytes(jpgBytes)?.key).toBe("jpeg");
+    expect(detectFormatFromHeaderBytes(pngBytes)?.key).toBe("png");
+    expect(detectFormatFromHeaderBytes(webpBytes)?.key).toBe("webp");
+    expect(detectFormatFromHeaderBytes(new Uint8Array([0x25, 0x50, 0x44, 0x46]))).toBeNull();
+
+    const extensionless = new File([jpgBytes], "1000147760", { type: "" });
+    const detected = await detectSupportedImageFormatAsync(extensionless);
+    expect(detected).toMatchObject({ key: "jpeg", mimeType: "image/jpeg", extension: ".jpg" });
   });
 });

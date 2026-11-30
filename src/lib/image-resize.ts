@@ -656,11 +656,65 @@ export function dataUrlToBlob(
   }
 }
 
-function readFileAsArrayBuffer(file: Blob): Promise<ArrayBuffer> {
-  if (typeof file.arrayBuffer === "function") {
-    return file.arrayBuffer();
+/**
+ * Detects JPG, PNG, or WebP from raw file magic bytes when mobile pickers omit both MIME type & extension.
+ */
+export function detectFormatFromHeaderBytes(
+  bytes: Uint8Array
+): ImageFormatInfo | null {
+  if (bytes.length >= 3 && bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) {
+    return {
+      key: "jpeg",
+      mimeType: "image/jpeg",
+      label: "JPG",
+      extension: ".jpg",
+      supportsQuality: true,
+      supportsAlpha: false,
+    };
   }
+  if (
+    bytes.length >= 8 &&
+    bytes[0] === 0x89 &&
+    bytes[1] === 0x50 &&
+    bytes[2] === 0x4e &&
+    bytes[3] === 0x47 &&
+    bytes[4] === 0x0d &&
+    bytes[5] === 0x0a &&
+    bytes[6] === 0x1a &&
+    bytes[7] === 0x0a
+  ) {
+    return {
+      key: "png",
+      mimeType: "image/png",
+      label: "PNG",
+      extension: ".png",
+      supportsQuality: false,
+      supportsAlpha: true,
+    };
+  }
+  if (
+    bytes.length >= 12 &&
+    String.fromCharCode(bytes[0], bytes[1], bytes[2], bytes[3]) === "RIFF" &&
+    String.fromCharCode(bytes[8], bytes[9], bytes[10], bytes[11]) === "WEBP"
+  ) {
+    return {
+      key: "webp",
+      mimeType: "image/webp",
+      label: "WebP",
+      extension: ".webp",
+      supportsQuality: true,
+      supportsAlpha: true,
+    };
+  }
+  return null;
+}
+
+function readBlobViaFileReader(file: Blob): Promise<ArrayBuffer> {
   return new Promise<ArrayBuffer>((resolve, reject) => {
+    if (typeof FileReader === "undefined") {
+      reject(new Error("FILE_UNREADABLE"));
+      return;
+    }
     const reader = new FileReader();
     reader.onload = () => {
       if (reader.result instanceof ArrayBuffer) {
@@ -671,6 +725,66 @@ function readFileAsArrayBuffer(file: Blob): Promise<ArrayBuffer> {
     };
     reader.onerror = () => reject(reader.error ?? new Error("FILE_UNREADABLE"));
     reader.readAsArrayBuffer(file);
+  });
+}
+
+async function readBlobViaObjectUrlFetch(file: Blob): Promise<ArrayBuffer> {
+  if (typeof URL === "undefined" || typeof URL.createObjectURL !== "function" || typeof fetch !== "function") {
+    throw new Error("FILE_UNREADABLE");
+  }
+  const url = URL.createObjectURL(file);
+  try {
+    const res = await fetch(url);
+    if (!res.ok) {
+      throw new Error("FILE_UNREADABLE");
+    }
+    return await res.arrayBuffer();
+  } finally {
+    URL.revokeObjectURL(url);
+  }
+}
+
+async function readFileAsArrayBuffer(file: Blob): Promise<ArrayBuffer> {
+  let lastError: unknown = new Error("FILE_UNREADABLE");
+
+  if (typeof file.arrayBuffer === "function") {
+    try {
+      const buf = await file.arrayBuffer();
+      if (buf.byteLength > 0 || file.size === 0) return buf;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  try {
+    const buf = await readBlobViaFileReader(file);
+    if (buf.byteLength > 0 || file.size === 0) return buf;
+  } catch (err) {
+    lastError = err;
+  }
+
+  try {
+    const buf = await readBlobViaObjectUrlFetch(file);
+    if (buf.byteLength > 0 || file.size === 0) return buf;
+  } catch (err) {
+    lastError = err;
+  }
+
+  if (typeof Response !== "undefined") {
+    try {
+      const buf = await new Response(file).arrayBuffer();
+      if (buf.byteLength > 0 || file.size === 0) return buf;
+    } catch (err) {
+      lastError = err;
+    }
+  }
+
+  throw lastError;
+}
+
+function delayMs(ms: number): Promise<void> {
+  return new Promise((resolve) => {
+    globalThis.setTimeout(resolve, ms);
   });
 }
 
@@ -690,24 +804,50 @@ function readFileAsDataUrl(file: Blob): Promise<string> {
 }
 
 /**
- * Snapshots a picked File into an in-memory File copy once upon selection.
- * Prevents Android Chrome / Samsung Internet `content://` URI handle invalidation
- * when `<input type="file">` is reset or when the user re-runs "Resize all" later.
+ * Snapshots a picked File into an in-memory File copy once upon selection, with multi-method
+ * reading and short retries for Android activity-resume `content://` URI staging delays.
+ * Prevents Android Chrome / Samsung Internet handle invalidation when re-running "Resize all".
  */
 export async function snapshotImageFile(file: File): Promise<File> {
   if (file.size <= 0 || file.size > MAX_SNAPSHOT_BYTES) {
     return file;
   }
+  const retryDelays = [0, 250, 600];
+  for (const wait of retryDelays) {
+    if (wait > 0) {
+      await delayMs(wait);
+    }
+    try {
+      const buffer = await readFileAsArrayBuffer(file);
+      if (buffer.byteLength > 0) {
+        return new File([buffer], file.name, {
+          type: file.type,
+          lastModified: file.lastModified,
+        });
+      }
+    } catch {
+      // Retry next attempt after brief delay
+    }
+  }
+  // Fall back to original File handle so decoder can still try objectURL / ImageBitmap
+  return file;
+}
+
+/**
+ * Detects an accepted format from MIME/extension first, falling back to sniffing header bytes
+ * when Android file pickers return extensionless files without a MIME type.
+ */
+export async function detectSupportedImageFormatAsync(
+  file: File
+): Promise<ImageFormatInfo | null> {
+  const direct = detectSupportedImageFormat(file);
+  if (direct) return direct;
   try {
-    const buffer = await readFileAsArrayBuffer(file);
-    if (buffer.byteLength === 0) return file;
-    return new File([buffer], file.name, {
-      type: file.type,
-      lastModified: file.lastModified,
-    });
+    const head = file.slice(0, 16);
+    const buf = await readFileAsArrayBuffer(head);
+    return detectFormatFromHeaderBytes(new Uint8Array(buf));
   } catch {
-    // Fall back to original File handle so decoder can still try objectURL / ImageBitmap
-    return file;
+    return null;
   }
 }
 
@@ -1279,7 +1419,7 @@ export async function resizeImageSameFormat(
   file: File,
   options: SameFormatResizeOptions
 ): Promise<SameFormatResizeResult> {
-  const format = detectSupportedImageFormat(file);
+  const format = await detectSupportedImageFormatAsync(file);
   if (!format) {
     throw new Error("UNSUPPORTED_FORMAT");
   }
