@@ -30,6 +30,16 @@ const nextConfig: NextConfig = {
         destination: "/number-to-words",
         permanent: true,
       },
+      {
+        source: "/gold-price-calculator",
+        destination: "/gold-vori-calculator-bd",
+        permanent: true,
+      },
+      {
+        source: "/gold-price-calculator-bd",
+        destination: "/gold-vori-calculator-bd",
+        permanent: true,
+      },
     ];
 
     const fromHost = process.env.REDIRECT_FROM_HOST?.trim();

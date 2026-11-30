@@ -21,3 +21,5 @@ Tools List
 20. Word & Character Counter
 21. Post Code 
 22. Youtube Tumnbnail and all possible sourch extract
+23. Gold Price
+24. Govt Service holder all value
