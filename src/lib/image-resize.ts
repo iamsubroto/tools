@@ -9,6 +9,27 @@ export const MIN_TARGET_KB = 5;
 export const MAX_TARGET_KB = 20000;
 const MIN_AUTO_QUALITY = 0.08;
 const MIN_AUTO_DIMENSION = 32;
+const MAX_SNAPSHOT_BYTES = 50 * 1024 * 1024;
+const MAX_DATAURL_FALLBACK_BYTES = 25 * 1024 * 1024;
+const SAFE_TARGET_KB_INITIAL_PIXELS = 4096 * 4096;
+const SAFE_TARGET_KB_INITIAL_DIM = 4096;
+
+const CANVAS_FALLBACK_LIMITS: ReadonlyArray<{ maxPixels: number; maxDim: number }> = [
+  { maxPixels: 4096 * 4096, maxDim: 4096 },
+  { maxPixels: 3072 * 3072, maxDim: 3072 },
+  { maxPixels: 2560 * 2560, maxDim: 2560 },
+  { maxPixels: 2048 * 2048, maxDim: 2048 },
+  { maxPixels: 1600 * 1600, maxDim: 1600 },
+];
+
+export type ImageResizeErrorCode =
+  | "UNSUPPORTED_FORMAT"
+  | "HEIC_UNSUPPORTED"
+  | "FILE_UNREADABLE"
+  | "IMAGE_DECODE_FAILED"
+  | "INVALID_IMAGE_DIMENSIONS"
+  | "CANVAS_UNAVAILABLE"
+  | "ENCODE_FAILED";
 
 export type SupportedFormatKey = "jpeg" | "png" | "webp";
 export type ResizeInputMode = "dimensions" | "percentage";
@@ -162,8 +183,15 @@ export function detectSupportedImageFormat(
   const name = file.name.trim();
   const extMatch = name.match(/\.([a-z0-9]+)$/i);
   const rawExt = extMatch ? extMatch[1].toLowerCase() : "";
+  const isGenericMime =
+    !mime || mime === "application/octet-stream" || mime === "image/*";
 
-  if (mime === "image/jpeg" || mime === "image/jpg" || (!mime && (rawExt === "jpg" || rawExt === "jpeg"))) {
+  if (
+    mime === "image/jpeg" ||
+    mime === "image/jpg" ||
+    mime === "image/pjpeg" ||
+    (isGenericMime && (rawExt === "jpg" || rawExt === "jpeg"))
+  ) {
     return {
       key: "jpeg",
       mimeType: "image/jpeg",
@@ -174,7 +202,7 @@ export function detectSupportedImageFormat(
     };
   }
 
-  if (mime === "image/png" || (!mime && rawExt === "png")) {
+  if (mime === "image/png" || (isGenericMime && rawExt === "png")) {
     return {
       key: "png",
       mimeType: "image/png",
@@ -185,7 +213,7 @@ export function detectSupportedImageFormat(
     };
   }
 
-  if (mime === "image/webp" || (!mime && rawExt === "webp")) {
+  if (mime === "image/webp" || (isGenericMime && rawExt === "webp")) {
     return {
       key: "webp",
       mimeType: "image/webp",
@@ -249,11 +277,20 @@ export function deduplicateResizedName(
   return `${base}-${Date.now()}${ext}`;
 }
 
+/**
+ * Normalizes Bengali digits (০-৯) into ASCII digits (0-9) for mobile Bangla keyboards.
+ */
+export function normalizeAsciiDigits(raw: string): string {
+  return raw.replace(/[\u09E6-\u09EF]/g, (ch) =>
+    String(ch.charCodeAt(0) - 0x09e6)
+  );
+}
+
 export function parsePositiveDimension(raw: string): {
   value: number | null;
   error: string | null;
 } {
-  const trimmed = raw.trim();
+  const trimmed = normalizeAsciiDigits(raw).trim();
   if (!trimmed) return { value: null, error: null };
   if (!/^\d+$/.test(trimmed)) {
     return { value: null, error: "Enter a whole positive number." };
@@ -275,7 +312,7 @@ export function parseScalePercent(
   raw: string,
   allowEnlarging: boolean
 ): { value: number | null; error: string | null } {
-  const trimmed = raw.trim();
+  const trimmed = normalizeAsciiDigits(raw).trim();
   if (!trimmed) return { value: null, error: "Enter a percentage." };
   if (!/^\d+$/.test(trimmed)) {
     return { value: null, error: "Enter a whole positive percentage." };
@@ -303,7 +340,7 @@ export function parseTargetKbInput(raw: string): {
   value: number | null;
   error: string | null;
 } {
-  const trimmed = raw.trim();
+  const trimmed = normalizeAsciiDigits(raw).trim();
   if (!trimmed) return { value: null, error: null };
   if (!/^\d+$/.test(trimmed)) {
     return { value: null, error: "Enter a whole number in KB (e.g. 200)." };
@@ -452,12 +489,12 @@ export function computeResizePlan(
     let cropH = origH;
     if (origRatio > targetRatio) {
       // Source is wider than target -> crop left/right equally
-      cropW = Math.max(1, Math.round(origH * targetRatio));
+      cropW = Math.min(origW, Math.max(1, Math.round(origH * targetRatio)));
       cropH = origH;
     } else if (origRatio < targetRatio) {
       // Source is taller than target -> crop top/bottom equally
       cropW = origW;
-      cropH = Math.max(1, Math.round(origW / targetRatio));
+      cropH = Math.min(origH, Math.max(1, Math.round(origW / targetRatio)));
     }
 
     const srcX = Math.max(0, Math.floor((origW - cropW) / 2));
@@ -520,6 +557,179 @@ export function formatBytesCompact(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
+const HEIF_BRANDS = new Set([
+  "heic",
+  "heix",
+  "hevc",
+  "hevx",
+  "heim",
+  "heis",
+  "mif1",
+  "msf1",
+]);
+
+/**
+ * Detects an ISO BMFF HEIC/HEIF container header (common on Samsung/iPhone cameras)
+ * even when renamed to `.jpg`.
+ */
+export function isHeifHeader(bytes: Uint8Array): boolean {
+  if (bytes.length < 12) return false;
+  const ftyp = String.fromCharCode(bytes[4], bytes[5], bytes[6], bytes[7]);
+  if (ftyp !== "ftyp") return false;
+  const brand = String.fromCharCode(
+    bytes[8],
+    bytes[9],
+    bytes[10],
+    bytes[11]
+  ).toLowerCase();
+  return HEIF_BRANDS.has(brand);
+}
+
+/**
+ * Proportionally scales dimensions down so they stay within both maxPixels and maxDimension.
+ */
+export function fitDimensionsWithinCanvasLimits(
+  width: number,
+  height: number,
+  maxPixels: number,
+  maxDimension: number
+): { width: number; height: number; scaled: boolean } {
+  const safeW = Math.max(1, Math.round(width));
+  const safeH = Math.max(1, Math.round(height));
+  let scale = 1;
+
+  if (safeW > maxDimension || safeH > maxDimension) {
+    scale = Math.min(scale, maxDimension / Math.max(safeW, safeH));
+  }
+  const area = safeW * safeH;
+  if (area > maxPixels) {
+    scale = Math.min(scale, Math.sqrt(maxPixels / area));
+  }
+
+  if (scale >= 1) {
+    return { width: safeW, height: safeH, scaled: false };
+  }
+
+  return {
+    width: Math.max(1, Math.floor(safeW * scale)),
+    height: Math.max(1, Math.floor(safeH * scale)),
+    scaled: true,
+  };
+}
+
+/**
+ * Decodes a base64 `data:` URL into a Blob (fallback when mobile `canvas.toBlob` returns null).
+ */
+export function dataUrlToBlob(
+  dataUrl: string,
+  fallbackMimeType: string
+): Blob | null {
+  if (!dataUrl || dataUrl === "data:," || !dataUrl.startsWith("data:")) {
+    return null;
+  }
+  const commaIdx = dataUrl.indexOf(",");
+  if (commaIdx <= 0) return null;
+
+  const meta = dataUrl.slice(5, commaIdx);
+  const payload = dataUrl.slice(commaIdx + 1);
+  if (!payload) return null;
+
+  const mimeMatch = meta.match(/^([^;]+)/);
+  const mimeType = mimeMatch ? mimeMatch[1] : fallbackMimeType;
+  const isBase64 = /;base64$/i.test(meta);
+
+  try {
+    if (isBase64) {
+      const binary = atob(payload);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i += 1) {
+        bytes[i] = binary.charCodeAt(i);
+      }
+      if (bytes.byteLength === 0) return null;
+      return new Blob([bytes], { type: mimeType });
+    }
+    const decoded = decodeURIComponent(payload);
+    if (!decoded) return null;
+    return new Blob([decoded], { type: mimeType });
+  } catch {
+    return null;
+  }
+}
+
+function readFileAsArrayBuffer(file: Blob): Promise<ArrayBuffer> {
+  if (typeof file.arrayBuffer === "function") {
+    return file.arrayBuffer();
+  }
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) {
+        resolve(reader.result);
+      } else {
+        reject(new Error("FILE_UNREADABLE"));
+      }
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("FILE_UNREADABLE"));
+    reader.readAsArrayBuffer(file);
+  });
+}
+
+function readFileAsDataUrl(file: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string" && reader.result.startsWith("data:")) {
+        resolve(reader.result);
+      } else {
+        reject(new Error("FILE_UNREADABLE"));
+      }
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("FILE_UNREADABLE"));
+    reader.readAsDataURL(file);
+  });
+}
+
+/**
+ * Snapshots a picked File into an in-memory File copy once upon selection.
+ * Prevents Android Chrome / Samsung Internet `content://` URI handle invalidation
+ * when `<input type="file">` is reset or when the user re-runs "Resize all" later.
+ */
+export async function snapshotImageFile(file: File): Promise<File> {
+  if (file.size <= 0 || file.size > MAX_SNAPSHOT_BYTES) {
+    return file;
+  }
+  try {
+    const buffer = await readFileAsArrayBuffer(file);
+    if (buffer.byteLength === 0) return file;
+    return new File([buffer], file.name, {
+      type: file.type,
+      lastModified: file.lastModified,
+    });
+  } catch {
+    // Fall back to original File handle so decoder can still try objectURL / ImageBitmap
+    return file;
+  }
+}
+
+async function detectHeifFile(file: File): Promise<boolean> {
+  try {
+    const head = file.slice(0, 16);
+    const buffer = await readFileAsArrayBuffer(head);
+    return isHeifHeader(new Uint8Array(buffer));
+  } catch {
+    return false;
+  }
+}
+
+function isNotReadableError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return (
+    err.name === "NotReadableError" ||
+    err.message === "FILE_UNREADABLE" ||
+    /notreadable|permission|could not be read/i.test(err.message)
+  );
+}
+
 interface DecodedSource {
   source: CanvasImageSource;
   width: number;
@@ -527,55 +737,127 @@ interface DecodedSource {
   cleanup: () => void;
 }
 
-async function decodeImage(file: File): Promise<DecodedSource> {
-  if (typeof createImageBitmap === "function") {
+type DecodeStrategy = "html-image-blob" | "image-bitmap" | "html-image-dataurl";
+
+const DECODE_STRATEGIES: readonly DecodeStrategy[] = [
+  "html-image-blob",
+  "image-bitmap",
+  "html-image-dataurl",
+];
+
+async function loadHtmlImage(src: string): Promise<HTMLImageElement> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new window.Image();
+    el.decoding = "async";
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error("IMAGE_DECODE_FAILED"));
+    el.src = src;
+  });
+
+  if (typeof img.decode === "function") {
     try {
-      const bitmap = await createImageBitmap(file);
-      return {
-        source: bitmap,
-        width: bitmap.width,
-        height: bitmap.height,
-        cleanup: () => bitmap.close(),
-      };
+      await img.decode();
     } catch {
-      // Fallback to HTMLImageElement
+      // Some mobile browsers reject img.decode() even when onload already succeeded
     }
   }
 
-  const url = URL.createObjectURL(file);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new window.Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("IMAGE_DECODE_FAILED"));
-      el.src = url;
-    });
-    return {
-      source: img,
-      width: img.naturalWidth || img.width,
-      height: img.naturalHeight || img.height,
-      cleanup: () => URL.revokeObjectURL(url),
-    };
-  } catch (err) {
-    URL.revokeObjectURL(url);
-    throw err;
+  return img;
+}
+
+async function decodeWithStrategy(
+  file: File,
+  strategy: DecodeStrategy
+): Promise<DecodedSource> {
+  if (strategy === "html-image-blob") {
+    const url = URL.createObjectURL(file);
+    try {
+      const img = await loadHtmlImage(url);
+      const width = img.naturalWidth || img.width;
+      const height = img.naturalHeight || img.height;
+      if (width <= 0 || height <= 0) {
+        throw new Error("INVALID_IMAGE_DIMENSIONS");
+      }
+      return {
+        source: img,
+        width,
+        height,
+        cleanup: () => URL.revokeObjectURL(url),
+      };
+    } catch (err) {
+      URL.revokeObjectURL(url);
+      throw err;
+    }
   }
+
+  if (strategy === "image-bitmap") {
+    if (typeof createImageBitmap !== "function") {
+      throw new Error("IMAGE_DECODE_FAILED");
+    }
+    const bitmap = await createImageBitmap(file);
+    if (bitmap.width <= 0 || bitmap.height <= 0) {
+      bitmap.close();
+      throw new Error("INVALID_IMAGE_DIMENSIONS");
+    }
+    return {
+      source: bitmap,
+      width: bitmap.width,
+      height: bitmap.height,
+      cleanup: () => bitmap.close(),
+    };
+  }
+
+  // strategy === "html-image-dataurl"
+  if (file.size > MAX_DATAURL_FALLBACK_BYTES) {
+    throw new Error("IMAGE_DECODE_FAILED");
+  }
+  const dataUrl = await readFileAsDataUrl(file);
+  const img = await loadHtmlImage(dataUrl);
+  const width = img.naturalWidth || img.width;
+  const height = img.naturalHeight || img.height;
+  if (width <= 0 || height <= 0) {
+    throw new Error("INVALID_IMAGE_DIMENSIONS");
+  }
+  return {
+    source: img,
+    width,
+    height,
+    cleanup: () => {
+      img.src = "";
+    },
+  };
 }
 
 export async function probeImageSize(
   file: File
 ): Promise<{ width: number; height: number }> {
-  const decoded = await decodeImage(file);
-  try {
-    return { width: decoded.width, height: decoded.height };
-  } finally {
-    decoded.cleanup();
+  let lastError: unknown = new Error("IMAGE_DECODE_FAILED");
+  for (const strategy of DECODE_STRATEGIES) {
+    try {
+      const decoded = await decodeWithStrategy(file, strategy);
+      try {
+        return { width: decoded.width, height: decoded.height };
+      } finally {
+        decoded.cleanup();
+      }
+    } catch (err) {
+      lastError = err;
+    }
   }
+  throw lastError;
+}
+
+function releaseCanvas(canvas: HTMLCanvasElement | null | undefined): void {
+  if (!canvas) return;
+  canvas.width = 0;
+  canvas.height = 0;
 }
 
 function drawToCanvas(
   source: CanvasImageSource,
   format: ImageFormatInfo,
+  origWidth: number,
+  origHeight: number,
   srcX: number,
   srcY: number,
   srcWidth: number,
@@ -587,52 +869,160 @@ function drawToCanvas(
   canvas.width = destWidth;
   canvas.height = destHeight;
 
-  const ctx = canvas.getContext("2d", { alpha: format.supportsAlpha });
+  // Use standard 2D context (avoid `{ alpha: false }` which triggers encoder bugs on some mobile GPUs)
+  const ctx = canvas.getContext("2d");
   if (!ctx) {
+    releaseCanvas(canvas);
     throw new Error("CANVAS_UNAVAILABLE");
   }
 
-  if (format.supportsAlpha) {
-    ctx.clearRect(0, 0, destWidth, destHeight);
-  } else {
-    ctx.fillStyle = "#ffffff";
-    ctx.fillRect(0, 0, destWidth, destHeight);
+  try {
+    if (format.supportsAlpha) {
+      ctx.clearRect(0, 0, destWidth, destHeight);
+    } else {
+      ctx.fillStyle = "#ffffff";
+      ctx.fillRect(0, 0, destWidth, destHeight);
+    }
+
+    ctx.imageSmoothingEnabled = true;
+    ctx.imageSmoothingQuality = "high";
+
+    const isFullSource =
+      srcX === 0 &&
+      srcY === 0 &&
+      srcWidth === origWidth &&
+      srcHeight === origHeight;
+
+    if (isFullSource) {
+      ctx.drawImage(source, 0, 0, destWidth, destHeight);
+    } else {
+      const safeX = Math.max(0, Math.min(origWidth - 1, srcX));
+      const safeY = Math.max(0, Math.min(origHeight - 1, srcY));
+      const safeW = Math.max(1, Math.min(origWidth - safeX, srcWidth));
+      const safeH = Math.max(1, Math.min(origHeight - safeY, srcHeight));
+      ctx.drawImage(
+        source,
+        safeX,
+        safeY,
+        safeW,
+        safeH,
+        0,
+        0,
+        destWidth,
+        destHeight
+      );
+    }
+  } catch (err) {
+    releaseCanvas(canvas);
+    throw err;
   }
 
-  ctx.imageSmoothingEnabled = true;
-  ctx.imageSmoothingQuality = "high";
-  ctx.drawImage(
-    source,
-    srcX,
-    srcY,
-    srcWidth,
-    srcHeight,
-    0,
-    0,
-    destWidth,
-    destHeight
-  );
   return canvas;
 }
 
-function encodeCanvasBlob(
+async function encodeCanvasBlob(
   canvas: HTMLCanvasElement,
   mimeType: ImageFormatInfo["mimeType"],
   quality?: number
 ): Promise<Blob> {
-  return new Promise<Blob>((resolve, reject) => {
-    canvas.toBlob(
-      (result) => {
-        if (!result) {
-          reject(new Error("ENCODE_FAILED"));
-          return;
+  if (typeof canvas.toBlob === "function") {
+    try {
+      const blob = await new Promise<Blob | null>((resolve, reject) => {
+        try {
+          canvas.toBlob((result) => resolve(result), mimeType, quality);
+        } catch (err) {
+          reject(err);
         }
-        resolve(result);
-      },
-      mimeType,
-      quality
+      });
+      if (blob && blob.size > 0) {
+        return blob;
+      }
+    } catch {
+      // Fall through to toDataURL fallback
+    }
+  }
+
+  // Fallback for mobile browsers / WebViews where canvas.toBlob returns null
+  try {
+    const dataUrl = canvas.toDataURL(mimeType, quality);
+    const fallbackBlob = dataUrlToBlob(dataUrl, mimeType);
+    if (fallbackBlob && fallbackBlob.size > 0) {
+      return fallbackBlob;
+    }
+  } catch {
+    // Throw ENCODE_FAILED below
+  }
+
+  throw new Error("ENCODE_FAILED");
+}
+
+/**
+ * Draws and encodes at the requested dimensions, automatically stepping down through safe
+ * mobile hardware canvas caps if the browser rejects a very large canvas (e.g. 32MP–64MP phone photos).
+ */
+async function renderAndEncodeWithCanvasFallback(
+  source: CanvasImageSource,
+  format: ImageFormatInfo,
+  origWidth: number,
+  origHeight: number,
+  plan: ResizeDrawPlan,
+  requestedWidth: number,
+  requestedHeight: number,
+  quality?: number
+): Promise<{ canvas: HTMLCanvasElement; blob: Blob; width: number; height: number; downscaledForCanvasLimit: boolean }> {
+  const candidates: Array<{ width: number; height: number; downscaled: boolean }> = [
+    { width: requestedWidth, height: requestedHeight, downscaled: false },
+  ];
+
+  for (const limit of CANVAS_FALLBACK_LIMITS) {
+    const fitted = fitDimensionsWithinCanvasLimits(
+      requestedWidth,
+      requestedHeight,
+      limit.maxPixels,
+      limit.maxDim
     );
-  });
+    if (!fitted.scaled) continue;
+    const prev = candidates[candidates.length - 1];
+    if (fitted.width < prev.width || fitted.height < prev.height) {
+      candidates.push({
+        width: fitted.width,
+        height: fitted.height,
+        downscaled: true,
+      });
+    }
+  }
+
+  let lastError: unknown = new Error("ENCODE_FAILED");
+  for (const candidate of candidates) {
+    let canvas: HTMLCanvasElement | null = null;
+    try {
+      canvas = drawToCanvas(
+        source,
+        format,
+        origWidth,
+        origHeight,
+        plan.srcX,
+        plan.srcY,
+        plan.srcWidth,
+        plan.srcHeight,
+        candidate.width,
+        candidate.height
+      );
+      const blob = await encodeCanvasBlob(canvas, format.mimeType, quality);
+      return {
+        canvas,
+        blob,
+        width: candidate.width,
+        height: candidate.height,
+        downscaledForCanvasLimit: candidate.downscaled,
+      };
+    } catch (err) {
+      releaseCanvas(canvas);
+      lastError = err;
+    }
+  }
+
+  throw lastError;
 }
 
 /**
@@ -671,58 +1061,78 @@ async function binarySearchLossyQuality(
   return { blob: bestBlob, quality: bestQuality, met: true };
 }
 
-/**
- * Resizes a JPG/JPEG, PNG, or WebP file client-side while preserving its exact original file format.
- * When `targetMaxKb` is provided, automatically optimizes quality (JPG/WebP) and progressively
- * downscales if necessary (PNG or very large lossy images) to stay under the target KB budget.
- */
-export async function resizeImageSameFormat(
+async function runResizeWithDecodedSource(
   file: File,
+  format: ImageFormatInfo,
+  decoded: DecodedSource,
   options: SameFormatResizeOptions
 ): Promise<SameFormatResizeResult> {
-  const format = detectSupportedImageFormat(file);
-  if (!format) {
-    throw new Error("UNSUPPORTED_FORMAT");
+  const { width: origW, height: origH } = decoded;
+  if (origW <= 0 || origH <= 0) {
+    throw new Error("INVALID_IMAGE_DIMENSIONS");
   }
 
-  const decoded = await decodeImage(file);
-  try {
-    const { width: origW, height: origH } = decoded;
-    if (origW <= 0 || origH <= 0) {
-      throw new Error("INVALID_IMAGE_DIMENSIONS");
+  const plan = computeResizePlan(origW, origH, options);
+  const startQuality = format.supportsQuality
+    ? Math.min(
+        MAX_LOSSY_QUALITY,
+        Math.max(MIN_LOSSY_QUALITY, Math.round(options.quality))
+      ) / 100
+    : undefined;
+
+  const targetKb =
+    options.targetMaxKb && options.targetMaxKb >= MIN_TARGET_KB
+      ? Math.round(options.targetMaxKb)
+      : null;
+
+  let requestedW = plan.destWidth;
+  let requestedH = plan.destHeight;
+  let autoDownscaledForTarget = false;
+
+  // When only a target KB budget is set (no explicit W/H) on a massive 16MP–64MP phone photo,
+  // cap the initial working canvas to 4096px / 16.7MP to avoid mobile OOM before KB downscaling.
+  if (
+    targetKb !== null &&
+    options.mode === "dimensions" &&
+    options.width === null &&
+    options.height === null
+  ) {
+    const capped = fitDimensionsWithinCanvasLimits(
+      requestedW,
+      requestedH,
+      SAFE_TARGET_KB_INITIAL_PIXELS,
+      SAFE_TARGET_KB_INITIAL_DIM
+    );
+    if (capped.scaled) {
+      requestedW = capped.width;
+      requestedH = capped.height;
+      autoDownscaledForTarget = true;
     }
+  }
 
-    const plan = computeResizePlan(origW, origH, options);
-    const startQuality = format.supportsQuality
-      ? Math.min(
-          MAX_LOSSY_QUALITY,
-          Math.max(MIN_LOSSY_QUALITY, Math.round(options.quality))
-        ) / 100
-      : undefined;
-
-    let finalWidth = plan.destWidth;
-    let finalHeight = plan.destHeight;
-    let canvas = drawToCanvas(
+  let canvas: HTMLCanvasElement | null = null;
+  try {
+    const initial = await renderAndEncodeWithCanvasFallback(
       decoded.source,
       format,
-      plan.srcX,
-      plan.srcY,
-      plan.srcWidth,
-      plan.srcHeight,
-      finalWidth,
-      finalHeight
+      origW,
+      origH,
+      plan,
+      requestedW,
+      requestedH,
+      startQuality
     );
+    canvas = initial.canvas;
+    let blob = initial.blob;
+    let finalWidth = initial.width;
+    let finalHeight = initial.height;
+    if (initial.downscaledForCanvasLimit && targetKb !== null) {
+      autoDownscaledForTarget = true;
+    }
 
-    let blob = await encodeCanvasBlob(canvas, format.mimeType, startQuality);
     let appliedQuality: number | null =
       startQuality !== undefined ? Math.round(startQuality * 100) : null;
-    let autoDownscaledForTarget = false;
     let targetMet: boolean | null = null;
-
-    const targetKb =
-      options.targetMaxKb && options.targetMaxKb >= MIN_TARGET_KB
-        ? Math.round(options.targetMaxKb)
-        : null;
 
     if (targetKb !== null) {
       const targetBytes = targetKb * 1024;
@@ -758,9 +1168,12 @@ export async function resizeImageSameFormat(
           finalHeight = nextH;
           autoDownscaledForTarget = true;
 
+          releaseCanvas(canvas);
           canvas = drawToCanvas(
             decoded.source,
             format,
+            origW,
+            origH,
             plan.srcX,
             plan.srcY,
             plan.srcWidth,
@@ -808,9 +1221,12 @@ export async function resizeImageSameFormat(
           finalHeight = nextH;
           autoDownscaledForTarget = true;
 
+          releaseCanvas(canvas);
           canvas = drawToCanvas(
             decoded.source,
             format,
+            origW,
+            origH,
             plan.srcX,
             plan.srcY,
             plan.srcWidth,
@@ -849,6 +1265,51 @@ export async function resizeImageSameFormat(
       autoDownscaledForTarget,
     };
   } finally {
-    decoded.cleanup();
+    releaseCanvas(canvas);
   }
+}
+
+/**
+ * Resizes a JPG/JPEG, PNG, or WebP file client-side while preserving its exact original file format.
+ * Uses multi-strategy mobile-safe decoding (HTMLImageElement -> ImageBitmap -> DataURL),
+ * automatic hardware canvas-limit recovery for high-megapixel phone photos, explicit canvas
+ * memory cleanup, and target-KB optimization.
+ */
+export async function resizeImageSameFormat(
+  file: File,
+  options: SameFormatResizeOptions
+): Promise<SameFormatResizeResult> {
+  const format = detectSupportedImageFormat(file);
+  if (!format) {
+    throw new Error("UNSUPPORTED_FORMAT");
+  }
+
+  let lastError: unknown = new Error("IMAGE_DECODE_FAILED");
+  let sawUnreadableError = false;
+
+  for (const strategy of DECODE_STRATEGIES) {
+    let decoded: DecodedSource | null = null;
+    try {
+      decoded = await decodeWithStrategy(file, strategy);
+      return await runResizeWithDecodedSource(file, format, decoded, options);
+    } catch (err) {
+      if (isNotReadableError(err)) {
+        sawUnreadableError = true;
+      }
+      lastError = err;
+    } finally {
+      decoded?.cleanup();
+    }
+  }
+
+  if (await detectHeifFile(file)) {
+    throw new Error("HEIC_UNSUPPORTED");
+  }
+  if (sawUnreadableError) {
+    throw new Error("FILE_UNREADABLE");
+  }
+  if (lastError instanceof Error) {
+    throw lastError;
+  }
+  throw new Error("IMAGE_DECODE_FAILED");
 }

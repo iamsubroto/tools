@@ -45,6 +45,7 @@ import {
   probeImageSize,
   RESIZE_PRESETS,
   resizeImageSameFormat,
+  snapshotImageFile,
   type ImageFormatInfo,
   type ResizeFitMode,
   type ResizeInputMode,
@@ -387,18 +388,36 @@ export function ImageResizerClient() {
               };
             })
           );
-        } catch {
+        } catch (err) {
           if (runIdRef.current !== myRunId) return;
+          const code = err instanceof Error ? err.message : "";
+          let friendlyError = t(
+            "Could not decode or resize this image. The file may be corrupted.",
+            "এই ছবিটি ডিকোড বা রিসাইজ করা যায়নি। ফাইলটি ক্ষতিগ্রস্ত হতে পারে।"
+          );
+          if (code === "HEIC_UNSUPPORTED") {
+            friendlyError = t(
+              "HEIC/HEIF photos are not supported by mobile browsers. Convert to JPG or turn off High Efficiency photos in Camera settings.",
+              "এই ছবিটি HEIC/HEIF ফরম্যাটে আছে, যা মোবাইল ব্রাউজার সরাসরি সাপোর্ট করে না। অনুগ্রহ করে JPG হিসেবে সেভ করে চেষ্টা করুন।"
+            );
+          } else if (code === "FILE_UNREADABLE") {
+            friendlyError = t(
+              "Your mobile browser could not read this file. If it is stored in Google Photos or Drive, save it to your phone first and try again.",
+              "মোবাইল ব্রাউজার ফাইলটি পড়তে পারেনি। ছবিটি Google Photos বা ক্লাউডে থাকলে প্রথমে ফোনে সেভ করে আবার চেষ্টা করুন।"
+            );
+          } else if (code === "CANVAS_UNAVAILABLE" || code === "ENCODE_FAILED") {
+            friendlyError = t(
+              "This image exceeded your browser's canvas memory limit. Try entering a smaller width/height (e.g. 1280px) and retry.",
+              "ছবিটি মোবাইল ব্রাউজারের মেমোরি সীমার চেয়ে বড়। অনুগ্রহ করে ছোট প্রস্থ/উচ্চতা (যেমন 1280px) দিয়ে আবার চেষ্টা করুন।"
+            );
+          }
           setItems((prev) =>
             prev.map((it) =>
               it.id === target.id
                 ? {
                     ...it,
                     status: "error",
-                    errorMessage: t(
-                      "Could not decode or resize this image. The file may be corrupted.",
-                      "এই ছবিটি ডিকোড বা রিসাইজ করা যায়নি। ফাইলটি ক্ষতিগ্রস্ত হতে পারে।"
-                    ),
+                    errorMessage: friendlyError,
                   }
                 : it
             )
@@ -415,9 +434,12 @@ export function ImageResizerClient() {
   );
 
   const handleIncomingFiles = useCallback(
-    async (fileList: FileList | File[]) => {
+    async (fileList: FileList | File[], onFilesCaptured?: () => void) => {
       const incoming = Array.from(fileList);
-      if (incoming.length === 0) return;
+      if (incoming.length === 0) {
+        onFilesCaptured?.();
+        return;
+      }
 
       const accepted: Array<{ file: File; format: ImageFormatInfo }> = [];
       const rejected: string[] = [];
@@ -432,9 +454,24 @@ export function ImageResizerClient() {
       }
 
       setRejectedNames(rejected);
-      if (accepted.length === 0) return;
+      if (accepted.length === 0) {
+        onFilesCaptured?.();
+        return;
+      }
 
-      const newItems: ResizeQueueItem[] = accepted.map(({ file, format }) => ({
+      // Snapshot picked files into memory BEFORE clearing `<input type="file">`.
+      // Prevents Android Chrome / Samsung Internet `content://` URI invalidation.
+      const snapshotted: Array<{ file: File; format: ImageFormatInfo }> = [];
+      try {
+        for (const entry of accepted) {
+          const stableFile = await snapshotImageFile(entry.file);
+          snapshotted.push({ file: stableFile, format: entry.format });
+        }
+      } finally {
+        onFilesCaptured?.();
+      }
+
+      const newItems: ResizeQueueItem[] = snapshotted.map(({ file, format }) => ({
         id: createUid(),
         file,
         format,
@@ -449,8 +486,10 @@ export function ImageResizerClient() {
 
       setItems((prev) => [...prev, ...newItems]);
 
-      // Probe first image dimensions if first upload so linked aspect ratio is exact
-      if (itemsRef.current.length === 0 && newItems[0]) {
+      // Only probe dimensions upfront when batch processing cannot start immediately.
+      // Otherwise `processBatch` decodes the image once and populates dimensions directly,
+      // avoiding double full-resolution decodes on mobile browsers.
+      if (hasValidationError && itemsRef.current.length === 0 && newItems[0]) {
         try {
           const dims = await probeImageSize(newItems[0].file);
           setItems((prev) =>
@@ -573,7 +612,7 @@ export function ImageResizerClient() {
       const blob = await zip.generateAsync({ type: "blob" });
       const url = URL.createObjectURL(blob);
       triggerFileDownload(url, "resized-images.zip");
-      window.setTimeout(() => URL.revokeObjectURL(url), 2000);
+      window.setTimeout(() => URL.revokeObjectURL(url), 10000);
     } finally {
       setIsZipping(false);
     }
@@ -1150,10 +1189,14 @@ export function ImageResizerClient() {
               type="file"
               multiple
               accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.png,.webp"
+              onClick={(e) => e.stopPropagation()}
               onChange={(e) => {
-                if (e.target.files && e.target.files.length > 0) {
-                  void handleIncomingFiles(e.target.files);
-                  e.target.value = "";
+                const input = e.currentTarget;
+                if (input.files && input.files.length > 0) {
+                  const picked = Array.from(input.files);
+                  void handleIncomingFiles(picked, () => {
+                    input.value = "";
+                  });
                 }
               }}
               className="sr-only"
@@ -1322,7 +1365,6 @@ export function ImageResizerClient() {
           {items.length > 0 && (
             <ul className="space-y-3" aria-live="polite">
               {items.map((item) => {
-                const previewSrc = item.resultUrl ?? item.sourcePreviewUrl;
                 const outName =
                   item.result?.outputFilename ??
                   buildResizedFilename(item.file.name, item.format);
@@ -1340,17 +1382,34 @@ export function ImageResizerClient() {
                             ? t("Click to compare Before & After", "আগে ও পরের ছবি তুলনা করুন")
                             : undefined
                         }
-                        className="group relative h-20 w-24 shrink-0 overflow-hidden rounded-xl border border-slate-200 disabled:cursor-default dark:border-slate-700"
+                        className="group relative flex h-20 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 disabled:cursor-default dark:border-slate-700"
                         style={CHECKER_STYLE}
                       >
-                        <Image
-                          src={previewSrc}
-                          alt={item.file.name}
-                          fill
-                          unoptimized
-                          sizes="96px"
-                          className="object-contain"
-                        />
+                        {item.resultUrl ? (
+                          <Image
+                            src={item.resultUrl}
+                            alt={item.file.name}
+                            fill
+                            unoptimized
+                            sizes="96px"
+                            className="object-contain"
+                          />
+                        ) : item.status === "resizing" ? (
+                          <RefreshCw
+                            className="h-5 w-5 animate-spin text-emerald-600 dark:text-emerald-400"
+                            aria-hidden="true"
+                          />
+                        ) : item.status === "error" ? (
+                          <AlertCircle
+                            className="h-5 w-5 text-rose-500 dark:text-rose-400"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <FileImage
+                            className="h-5 w-5 text-slate-400 dark:text-slate-500"
+                            aria-hidden="true"
+                          />
+                        )}
                         {item.status === "done" && (
                           <span className="absolute inset-0 flex items-center justify-center bg-slate-950/0 text-white opacity-0 transition-all group-hover:bg-slate-950/40 group-hover:opacity-100">
                             <Eye className="h-4 w-4" aria-hidden="true" />

@@ -4,12 +4,17 @@ import {
   computeLinkedDimension,
   computeNextDownscaleFactor,
   computeResizePlan,
+  dataUrlToBlob,
   deduplicateResizedName,
   detectSupportedImageFormat,
+  fitDimensionsWithinCanvasLimits,
+  isHeifHeader,
+  normalizeAsciiDigits,
   parsePositiveDimension,
   parseScalePercent,
   parseTargetKbInput,
   RESIZE_PRESETS,
+  snapshotImageFile,
 } from "./image-resize";
 
 describe("detectSupportedImageFormat & filenames", () => {
@@ -187,5 +192,82 @@ describe("computeResizePlan", () => {
     expect(plan.destHeight).toBe(250);
     expect(RESIZE_PRESETS.some((p) => p.width === 300 && p.height === 300)).toBe(true);
     expect(RESIZE_PRESETS.some((p) => p.width === 1280 && p.height === 720)).toBe(true);
+  });
+});
+
+describe("mobile browser safeguards & fallbacks", () => {
+  it("handles generic Android MIME types and image/pjpeg by extension", () => {
+    expect(
+      detectSupportedImageFormat({ name: "IMG_2026.jpg", type: "application/octet-stream" })
+    ).toMatchObject({ key: "jpeg", mimeType: "image/jpeg", extension: ".jpg" });
+    expect(
+      detectSupportedImageFormat({ name: "photo.jpg", type: "image/pjpeg" })
+    ).toMatchObject({ key: "jpeg", mimeType: "image/jpeg" });
+    expect(
+      detectSupportedImageFormat({ name: "shot.png", type: "image/*" })
+    ).toMatchObject({ key: "png", mimeType: "image/png" });
+    expect(
+      detectSupportedImageFormat({ name: "pic.webp", type: "" })
+    ).toMatchObject({ key: "webp", mimeType: "image/webp" });
+  });
+
+  it("normalizes Bengali digits in mobile numeric inputs", () => {
+    expect(normalizeAsciiDigits("১২৮০")).toBe("1280");
+    expect(parsePositiveDimension("৬০০")).toEqual({ value: 600, error: null });
+    expect(parseScalePercent("৫০", false)).toEqual({ value: 50, error: null });
+    expect(parseTargetKbInput("১০০")).toEqual({ value: 100, error: null });
+  });
+
+  it("detects HEIC/HEIF headers while ignoring standard JPEG headers", () => {
+    const heic = new Uint8Array([
+      0x00, 0x00, 0x00, 0x18,
+      0x66, 0x74, 0x79, 0x70, // "ftyp"
+      0x68, 0x65, 0x69, 0x63, // "heic"
+    ]);
+    const mif1 = new Uint8Array([
+      0x00, 0x00, 0x00, 0x18,
+      0x66, 0x74, 0x79, 0x70, // "ftyp"
+      0x6d, 0x69, 0x66, 0x31, // "mif1"
+    ]);
+    const jpeg = new Uint8Array([
+      0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10, 0x4a, 0x46, 0x49, 0x46, 0x00, 0x01,
+    ]);
+    expect(isHeifHeader(heic)).toBe(true);
+    expect(isHeifHeader(mif1)).toBe(true);
+    expect(isHeifHeader(jpeg)).toBe(false);
+  });
+
+  it("scales 64MP mobile photos proportionally within safe canvas limits", () => {
+    // Samsung A52 64MP photo (9248 x 6936, 4:3)
+    const fitted = fitDimensionsWithinCanvasLimits(9248, 6936, 4096 * 4096, 4096);
+    expect(fitted.scaled).toBe(true);
+    expect(fitted.width).toBe(4096);
+    expect(fitted.height).toBe(3072);
+    expect(fitted.width * fitted.height).toBeLessThanOrEqual(4096 * 4096);
+
+    // Already within safe limits
+    const unchanged = fitDimensionsWithinCanvasLimits(1280, 720, 4096 * 4096, 4096);
+    expect(unchanged).toEqual({ width: 1280, height: 720, scaled: false });
+  });
+
+  it("converts valid base64 data URLs to Blobs and rejects invalid canvas data URLs", () => {
+    const blob = dataUrlToBlob("data:image/jpeg;base64,/9j/2w==", "image/jpeg");
+    expect(blob).not.toBeNull();
+    expect(blob?.type).toBe("image/jpeg");
+    expect(blob?.size).toBe(4);
+
+    expect(dataUrlToBlob("data:,", "image/jpeg")).toBeNull();
+    expect(dataUrlToBlob("", "image/jpeg")).toBeNull();
+  });
+
+  it("snapshots a File into an independent in-memory File copy", async () => {
+    const source = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xd9])], "cam.jpg", {
+      type: "image/jpeg",
+    });
+    const copy = await snapshotImageFile(source);
+    expect(copy).not.toBe(source);
+    expect(copy.name).toBe("cam.jpg");
+    expect(copy.type).toBe("image/jpeg");
+    expect(copy.size).toBe(4);
   });
 });
