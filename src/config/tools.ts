@@ -36,6 +36,7 @@ export type ToolIconKey =
   | "play-square"
   | "image"
   | "maximize-2"
+  | "crop"
   | "hash";
 
 export interface ToolDefinition {
@@ -309,9 +310,9 @@ export const TOOLS: ToolDefinition[] = [
       "ছবি রিসাইজ",
     ],
     relatedSlugs: [
+      "image-editor",
       "image-resizer",
       "youtube-info-downloader",
-      "word-character-counter",
     ],
   },
   {
@@ -347,9 +348,49 @@ export const TOOLS: ToolDefinition[] = [
       "ফটো রিসাইজার",
     ],
     relatedSlugs: [
+      "image-editor",
       "image-to-webp",
       "youtube-info-downloader",
-      "word-character-counter",
+    ],
+  },
+  {
+    slug: "image-editor",
+    category: "utilities",
+    phase: 1,
+    status: "live",
+    icon: "crop",
+    titleEn: "Image Crop, Resize & Format Converter",
+    titleBn: "ইমেজ ক্রপ, রিসাইজ ও ফরম্যাট কনভার্টার",
+    shortDescEn:
+      "Crop any area you want to keep, resize resolution, tune quality or target KB, and save as WebP, JPG, or PNG right in your browser.",
+    shortDescBn:
+      "ছবির পছন্দের অংশ ক্রপ করুন, রেজোলিউশন রিসাইজ করুন, কোয়ালিটি বা KB সীমা ঠিক করে WebP, JPG বা PNG হিসেবে সেভ করুন।",
+    keywords: [
+      "crop image",
+      "image cropper",
+      "crop and resize",
+      "image editor",
+      "resize image",
+      "image converter",
+      "format converter",
+      "jpg to webp",
+      "png to jpg",
+      "webp to png",
+      "webp to jpg",
+      "image quality",
+      "compress image",
+      "teletalk photo crop",
+      "300x300 crop",
+      "ছবি ক্রপ",
+      "ইমেজ ক্রপ",
+      "ছবি রিসাইজ",
+      "ইমেজ কনভার্টার",
+      "ফরম্যাট পরিবর্তন",
+    ],
+    relatedSlugs: [
+      "image-resizer",
+      "image-to-webp",
+      "youtube-info-downloader",
     ],
   },
   {

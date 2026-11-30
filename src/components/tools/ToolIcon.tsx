@@ -3,6 +3,7 @@ import {
   CalendarDays,
   Camera,
   Code,
+  Crop,
   FileText,
   Gem,
   GraduationCap,
@@ -59,6 +60,7 @@ const ICONS: Record<ToolIconKey, LucideIcon> = {
   "play-square": PlaySquare,
   image: ImageIcon,
   "maximize-2": Maximize2,
+  crop: Crop,
   hash: Hash,
 };
 
