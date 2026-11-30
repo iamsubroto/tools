@@ -7,6 +7,7 @@ import {
   Gem,
   GraduationCap,
   HandCoins,
+  Hash,
   HeartPulse,
   Image as ImageIcon,
   Landmark,
@@ -58,6 +59,7 @@ const ICONS: Record<ToolIconKey, LucideIcon> = {
   "play-square": PlaySquare,
   image: ImageIcon,
   "maximize-2": Maximize2,
+  hash: Hash,
 };
 
 const SIZES = {

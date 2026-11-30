@@ -25,6 +25,11 @@ const nextConfig: NextConfig = {
         destination: "/image-resizer",
         permanent: true,
       },
+      {
+        source: "/tools/number-to-words",
+        destination: "/number-to-words",
+        permanent: true,
+      },
     ];
 
     const fromHost = process.env.REDIRECT_FROM_HOST?.trim();

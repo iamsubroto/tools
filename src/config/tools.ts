@@ -35,7 +35,8 @@ export type ToolIconKey =
   | "map-pin"
   | "play-square"
   | "image"
-  | "maximize-2";
+  | "maximize-2"
+  | "hash";
 
 export interface ToolDefinition {
   slug: string;
@@ -530,7 +531,48 @@ export const TOOLS: ToolDefinition[] = [
     shortDescEn: "Count Bangla and English words, characters and SMS parts.",
     shortDescBn: "বাংলা ও ইংরেজি শব্দ, অক্ষর ও এসএমএস সংখ্যা গণনা।",
     keywords: ["word count", "character count", "sms", "শব্দ"],
-    relatedSlugs: ["bijoy-to-unicode-converter", "code-beautifier"],
+    relatedSlugs: [
+      "number-to-words",
+      "bijoy-to-unicode-converter",
+      "code-beautifier",
+    ],
+  },
+  {
+    slug: "number-to-words",
+    category: "text",
+    phase: 1,
+    status: "live",
+    icon: "hash",
+    titleEn: "Number to Words Converter",
+    titleBn: "সংখ্যা থেকে কথায় রূপান্তর",
+    shortDescEn:
+      "Convert Bangla or English numbers to words with Lakh/Crore, International, and Taka cheque formats.",
+    shortDescBn:
+      "বাংলা বা ইংরেজি সংখ্যাকে কথায় রূপান্তর করুন — লক্ষ/কোটি, আন্তর্জাতিক ও টাকা চেক মোডসহ।",
+    keywords: [
+      "number to words",
+      "bangla number to words",
+      "taka in words",
+      "amount in words",
+      "cheque",
+      "check",
+      "invoice",
+      "lakh",
+      "crore",
+      "kothay likhun",
+      "songkha theke kotha",
+      "taka kothay",
+      "সংখ্যা থেকে কথা",
+      "কথায় লিখুন",
+      "টাকা কথায়",
+      "অঙ্ক থেকে কথায়",
+      "চেক",
+    ],
+    relatedSlugs: [
+      "word-character-counter",
+      "vat-ait-calculator-bd",
+      "percentage-calculator",
+    ],
   },
   {
     slug: "percentage-calculator",
