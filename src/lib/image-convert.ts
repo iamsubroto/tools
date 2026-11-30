@@ -1,3 +1,14 @@
+import {
+  dataUrlToBlob,
+  detectFormatFromHeaderBytes,
+  fitDimensionsWithinCanvasLimits,
+  isHeifHeader,
+  normalizeAsciiDigits,
+  snapshotImageFile,
+} from "./image-resize";
+
+export { snapshotImageFile };
+
 export const MAX_IMAGE_DIMENSION = 10000;
 export const MIN_IMAGE_DIMENSION = 1;
 export const MIN_WEBP_QUALITY = 10;
@@ -5,6 +16,15 @@ export const MAX_WEBP_QUALITY = 100;
 export const DEFAULT_WEBP_QUALITY = 80;
 export const MIN_SCALE_PERCENT = 1;
 export const MAX_SCALE_PERCENT = 400;
+const MAX_DATAURL_FALLBACK_BYTES = 25 * 1024 * 1024;
+
+const CANVAS_FALLBACK_LIMITS: ReadonlyArray<{ maxPixels: number; maxDim: number }> = [
+  { maxPixels: 4096 * 4096, maxDim: 4096 },
+  { maxPixels: 3072 * 3072, maxDim: 3072 },
+  { maxPixels: 2560 * 2560, maxDim: 2560 },
+  { maxPixels: 2048 * 2048, maxDim: 2048 },
+  { maxPixels: 1600 * 1600, maxDim: 1600 },
+];
 
 export type ResizeMode = "original" | "dimensions" | "percentage";
 
@@ -42,7 +62,12 @@ export interface ConversionResult {
   isLarger: boolean;
 }
 
-const ACCEPTED_MIME_TYPES = new Set(["image/jpeg", "image/jpg", "image/png"]);
+const ACCEPTED_MIME_TYPES = new Set([
+  "image/jpeg",
+  "image/jpg",
+  "image/pjpeg",
+  "image/png",
+]);
 const ACCEPTED_EXTENSION_REGEX = /\.(jpe?g|png)$/i;
 
 /**
@@ -50,10 +75,32 @@ const ACCEPTED_EXTENSION_REGEX = /\.(jpe?g|png)$/i;
  */
 export function isAcceptedSourceImage(file: Pick<File, "name" | "type">): boolean {
   const mime = file.type.trim().toLowerCase();
-  if (mime) {
+  const isGenericMime =
+    !mime || mime === "application/octet-stream" || mime === "image/*";
+  if (!isGenericMime) {
     return ACCEPTED_MIME_TYPES.has(mime);
   }
   return ACCEPTED_EXTENSION_REGEX.test(file.name.trim());
+}
+
+/**
+ * Validates JPG/JPEG or PNG by MIME/extension first, falling back to sniffing header bytes
+ * when Android file pickers omit both MIME type and filename extension.
+ */
+export async function isAcceptedSourceImageAsync(file: File): Promise<boolean> {
+  if (isAcceptedSourceImage(file)) return true;
+  const mime = file.type.trim().toLowerCase();
+  if (mime && mime !== "application/octet-stream" && mime !== "image/*") {
+    return false;
+  }
+  try {
+    const head = file.slice(0, 16);
+    const buf = await readBlobBytes(head);
+    const detected = detectFormatFromHeaderBytes(new Uint8Array(buf));
+    return detected?.key === "jpeg" || detected?.key === "png";
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -103,7 +150,7 @@ export function parseDimensionInput(raw: string): {
   value: number | null;
   error: string | null;
 } {
-  const trimmed = raw.trim();
+  const trimmed = normalizeAsciiDigits(raw).trim();
   if (!trimmed) {
     return { value: null, error: null };
   }
@@ -139,7 +186,7 @@ export function parsePercentageInput(
   value: number | null;
   error: string | null;
 } {
-  const trimmed = raw.trim();
+  const trimmed = normalizeAsciiDigits(raw).trim();
   if (!trimmed) {
     return { value: null, error: "Enter a scale percentage." };
   }
@@ -318,6 +365,66 @@ export function checkWebpEncodingSupport(): boolean {
   }
 }
 
+function readBlobBytes(blob: Blob): Promise<ArrayBuffer> {
+  if (typeof blob.arrayBuffer === "function") {
+    return blob.arrayBuffer();
+  }
+  return new Promise<ArrayBuffer>((resolve, reject) => {
+    if (typeof FileReader === "undefined") {
+      reject(new Error("FILE_UNREADABLE"));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (reader.result instanceof ArrayBuffer) {
+        resolve(reader.result);
+      } else {
+        reject(new Error("FILE_UNREADABLE"));
+      }
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("FILE_UNREADABLE"));
+    reader.readAsArrayBuffer(blob);
+  });
+}
+
+function readBlobAsDataUrl(blob: Blob): Promise<string> {
+  return new Promise<string>((resolve, reject) => {
+    if (typeof FileReader === "undefined") {
+      reject(new Error("FILE_UNREADABLE"));
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string" && reader.result.startsWith("data:")) {
+        resolve(reader.result);
+      } else {
+        reject(new Error("FILE_UNREADABLE"));
+      }
+    };
+    reader.onerror = () => reject(reader.error ?? new Error("FILE_UNREADABLE"));
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function detectHeifFile(file: File): Promise<boolean> {
+  try {
+    const head = file.slice(0, 16);
+    const buffer = await readBlobBytes(head);
+    return isHeifHeader(new Uint8Array(buffer));
+  } catch {
+    return false;
+  }
+}
+
+function isNotReadableError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  return (
+    err.name === "NotReadableError" ||
+    err.message === "FILE_UNREADABLE" ||
+    /notreadable|permission|could not be read/i.test(err.message)
+  );
+}
+
 interface DecodedImage {
   source: CanvasImageSource;
   width: number;
@@ -325,42 +432,94 @@ interface DecodedImage {
   cleanup: () => void;
 }
 
-/**
- * Decodes an image File cleanly in the browser without leaking object URLs or bitmaps.
- */
-async function decodeImageFile(file: File): Promise<DecodedImage> {
-  if (typeof createImageBitmap === "function") {
+type DecodeStrategy = "html-image-blob" | "image-bitmap" | "html-image-dataurl";
+
+const DECODE_STRATEGIES: readonly DecodeStrategy[] = [
+  "html-image-blob",
+  "image-bitmap",
+  "html-image-dataurl",
+];
+
+async function loadHtmlImage(src: string): Promise<HTMLImageElement> {
+  const img = await new Promise<HTMLImageElement>((resolve, reject) => {
+    const el = new window.Image();
+    el.decoding = "async";
+    el.onload = () => resolve(el);
+    el.onerror = () => reject(new Error("IMAGE_DECODE_FAILED"));
+    el.src = src;
+  });
+
+  if (typeof img.decode === "function") {
     try {
-      const bitmap = await createImageBitmap(file);
-      return {
-        source: bitmap,
-        width: bitmap.width,
-        height: bitmap.height,
-        cleanup: () => bitmap.close(),
-      };
+      await img.decode();
     } catch {
-      // Fall back to HTMLImageElement for broader compatibility
+      // Some mobile browsers reject img.decode() even after onload already succeeded
     }
   }
 
-  const objectUrl = URL.createObjectURL(file);
-  try {
-    const img = await new Promise<HTMLImageElement>((resolve, reject) => {
-      const el = new window.Image();
-      el.onload = () => resolve(el);
-      el.onerror = () => reject(new Error("IMAGE_DECODE_FAILED"));
-      el.src = objectUrl;
-    });
-    return {
-      source: img,
-      width: img.naturalWidth || img.width,
-      height: img.naturalHeight || img.height,
-      cleanup: () => URL.revokeObjectURL(objectUrl),
-    };
-  } catch (err) {
-    URL.revokeObjectURL(objectUrl);
-    throw err;
+  return img;
+}
+
+async function decodeImageWithStrategy(
+  file: File,
+  strategy: DecodeStrategy
+): Promise<DecodedImage> {
+  if (strategy === "html-image-blob") {
+    const objectUrl = URL.createObjectURL(file);
+    try {
+      const img = await loadHtmlImage(objectUrl);
+      const width = img.naturalWidth || img.width;
+      const height = img.naturalHeight || img.height;
+      if (width <= 0 || height <= 0) {
+        throw new Error("INVALID_IMAGE_DIMENSIONS");
+      }
+      return {
+        source: img,
+        width,
+        height,
+        cleanup: () => URL.revokeObjectURL(objectUrl),
+      };
+    } catch (err) {
+      URL.revokeObjectURL(objectUrl);
+      throw err;
+    }
   }
+
+  if (strategy === "image-bitmap") {
+    if (typeof createImageBitmap !== "function") {
+      throw new Error("IMAGE_DECODE_FAILED");
+    }
+    const bitmap = await createImageBitmap(file);
+    if (bitmap.width <= 0 || bitmap.height <= 0) {
+      bitmap.close();
+      throw new Error("INVALID_IMAGE_DIMENSIONS");
+    }
+    return {
+      source: bitmap,
+      width: bitmap.width,
+      height: bitmap.height,
+      cleanup: () => bitmap.close(),
+    };
+  }
+
+  if (file.size > MAX_DATAURL_FALLBACK_BYTES) {
+    throw new Error("IMAGE_DECODE_FAILED");
+  }
+  const dataUrl = await readBlobAsDataUrl(file);
+  const img = await loadHtmlImage(dataUrl);
+  const width = img.naturalWidth || img.width;
+  const height = img.naturalHeight || img.height;
+  if (width <= 0 || height <= 0) {
+    throw new Error("INVALID_IMAGE_DIMENSIONS");
+  }
+  return {
+    source: img,
+    width,
+    height,
+    cleanup: () => {
+      img.src = "";
+    },
+  };
 }
 
 /**
@@ -369,85 +528,200 @@ async function decodeImageFile(file: File): Promise<DecodedImage> {
 export async function readImageDimensions(
   file: File
 ): Promise<{ width: number; height: number }> {
-  const decoded = await decodeImageFile(file);
-  try {
-    return { width: decoded.width, height: decoded.height };
-  } finally {
-    decoded.cleanup();
+  let lastError: unknown = new Error("IMAGE_DECODE_FAILED");
+  for (const strategy of DECODE_STRATEGIES) {
+    try {
+      const decoded = await decodeImageWithStrategy(file, strategy);
+      try {
+        return { width: decoded.width, height: decoded.height };
+      } finally {
+        decoded.cleanup();
+      }
+    } catch (err) {
+      lastError = err;
+    }
   }
+  throw lastError;
+}
+
+function releaseCanvas(canvas: HTMLCanvasElement | null | undefined): void {
+  if (!canvas) return;
+  canvas.width = 0;
+  canvas.height = 0;
+}
+
+async function encodeCanvasAsWebp(
+  canvas: HTMLCanvasElement,
+  quality: number
+): Promise<Blob> {
+  if (typeof canvas.toBlob === "function") {
+    try {
+      const blob = await new Promise<Blob | null>((resolve, reject) => {
+        try {
+          canvas.toBlob((result) => resolve(result), "image/webp", quality);
+        } catch (err) {
+          reject(err);
+        }
+      });
+      if (blob && blob.size > 0) {
+        if (blob.type && blob.type !== "image/webp") {
+          throw new Error("WEBP_UNSUPPORTED");
+        }
+        return blob;
+      }
+    } catch (err) {
+      if (err instanceof Error && err.message === "WEBP_UNSUPPORTED") {
+        throw err;
+      }
+      // Fall through to toDataURL fallback
+    }
+  }
+
+  try {
+    const dataUrl = canvas.toDataURL("image/webp", quality);
+    if (dataUrl.startsWith("data:") && !dataUrl.startsWith("data:image/webp")) {
+      throw new Error("WEBP_UNSUPPORTED");
+    }
+    const fallbackBlob = dataUrlToBlob(dataUrl, "image/webp");
+    if (fallbackBlob && fallbackBlob.size > 0) {
+      return fallbackBlob;
+    }
+  } catch (err) {
+    if (err instanceof Error && err.message === "WEBP_UNSUPPORTED") {
+      throw err;
+    }
+  }
+
+  throw new Error("ENCODE_FAILED");
+}
+
+async function renderAndEncodeWebpWithFallback(
+  source: CanvasImageSource,
+  requestedWidth: number,
+  requestedHeight: number,
+  quality: number
+): Promise<{ blob: Blob; width: number; height: number }> {
+  const candidates: Array<{ width: number; height: number }> = [
+    { width: requestedWidth, height: requestedHeight },
+  ];
+
+  for (const limit of CANVAS_FALLBACK_LIMITS) {
+    const fitted = fitDimensionsWithinCanvasLimits(
+      requestedWidth,
+      requestedHeight,
+      limit.maxPixels,
+      limit.maxDim
+    );
+    if (!fitted.scaled) continue;
+    const prev = candidates[candidates.length - 1];
+    if (fitted.width < prev.width || fitted.height < prev.height) {
+      candidates.push({ width: fitted.width, height: fitted.height });
+    }
+  }
+
+  let lastError: unknown = new Error("ENCODE_FAILED");
+  for (const candidate of candidates) {
+    let canvas: HTMLCanvasElement | null = null;
+    try {
+      canvas = document.createElement("canvas");
+      canvas.width = candidate.width;
+      canvas.height = candidate.height;
+
+      const ctx = canvas.getContext("2d");
+      if (!ctx) {
+        throw new Error("CANVAS_UNAVAILABLE");
+      }
+
+      // Ensure transparent canvas so PNG alpha channels are preserved cleanly
+      ctx.clearRect(0, 0, candidate.width, candidate.height);
+      ctx.imageSmoothingEnabled = true;
+      ctx.imageSmoothingQuality = "high";
+      ctx.drawImage(source, 0, 0, candidate.width, candidate.height);
+
+      const blob = await encodeCanvasAsWebp(canvas, quality);
+      return { blob, width: candidate.width, height: candidate.height };
+    } catch (err) {
+      if (err instanceof Error && err.message === "WEBP_UNSUPPORTED") {
+        throw err;
+      }
+      lastError = err;
+    } finally {
+      releaseCanvas(canvas);
+    }
+  }
+
+  throw lastError;
 }
 
 /**
  * Converts a JPG/JPEG or PNG File into a WebP Blob entirely in the browser using Canvas,
- * preserving PNG transparency and applying high-quality downscaling.
+ * preserving PNG transparency, using multi-strategy mobile-safe decoding and hardware
+ * canvas-limit recovery for high-megapixel phone photos.
  */
 export async function convertImageToWebp(
   file: File,
   options: ConvertOptions
 ): Promise<ConversionResult> {
-  const decoded = await decodeImageFile(file);
+  const clampedQuality = Math.min(
+    MAX_WEBP_QUALITY,
+    Math.max(MIN_WEBP_QUALITY, Math.round(options.quality))
+  );
 
-  try {
-    const { width: origW, height: origH } = decoded;
-    if (origW <= 0 || origH <= 0) {
-      throw new Error("Could not read valid image dimensions.");
-    }
+  let lastError: unknown = new Error("IMAGE_DECODE_FAILED");
+  let sawUnreadableError = false;
 
-    const target = computeTargetDimensions(origW, origH, options.resize);
+  for (const strategy of DECODE_STRATEGIES) {
+    let decoded: DecodedImage | null = null;
+    try {
+      decoded = await decodeImageWithStrategy(file, strategy);
+      const { width: origW, height: origH } = decoded;
+      if (origW <= 0 || origH <= 0) {
+        throw new Error("INVALID_IMAGE_DIMENSIONS");
+      }
 
-    const canvas = document.createElement("canvas");
-    canvas.width = target.width;
-    canvas.height = target.height;
-
-    const ctx = canvas.getContext("2d", { alpha: true });
-    if (!ctx) {
-      throw new Error("Canvas 2D context is unavailable in this browser.");
-    }
-
-    // Ensure transparent canvas so PNG alpha channels are preserved cleanly
-    ctx.clearRect(0, 0, target.width, target.height);
-    ctx.imageSmoothingEnabled = true;
-    ctx.imageSmoothingQuality = "high";
-    ctx.drawImage(decoded.source, 0, 0, target.width, target.height);
-
-    const clampedQuality = Math.min(
-      MAX_WEBP_QUALITY,
-      Math.max(MIN_WEBP_QUALITY, Math.round(options.quality))
-    );
-
-    const blob = await new Promise<Blob>((resolve, reject) => {
-      canvas.toBlob(
-        (result) => {
-          if (!result) {
-            reject(new Error("Failed to encode image as WebP."));
-            return;
-          }
-          if (result.type && result.type !== "image/webp") {
-            reject(new Error("WEBP_UNSUPPORTED"));
-            return;
-          }
-          resolve(result);
-        },
-        "image/webp",
+      const target = computeTargetDimensions(origW, origH, options.resize);
+      const rendered = await renderAndEncodeWebpWithFallback(
+        decoded.source,
+        target.width,
+        target.height,
         clampedQuality / 100
       );
-    });
 
-    const savedPercent = computeSavingsPercent(file.size, blob.size);
+      const savedPercent = computeSavingsPercent(file.size, rendered.blob.size);
 
-    return {
-      blob,
-      outputFilename: toWebpFilename(file.name),
-      originalWidth: origW,
-      originalHeight: origH,
-      width: target.width,
-      height: target.height,
-      originalSize: file.size,
-      newSize: blob.size,
-      savedPercent,
-      isLarger: blob.size > file.size,
-    };
-  } finally {
-    decoded.cleanup();
+      return {
+        blob: rendered.blob,
+        outputFilename: toWebpFilename(file.name),
+        originalWidth: origW,
+        originalHeight: origH,
+        width: rendered.width,
+        height: rendered.height,
+        originalSize: file.size,
+        newSize: rendered.blob.size,
+        savedPercent,
+        isLarger: rendered.blob.size > file.size,
+      };
+    } catch (err) {
+      if (err instanceof Error && err.message === "WEBP_UNSUPPORTED") {
+        throw err;
+      }
+      if (isNotReadableError(err)) {
+        sawUnreadableError = true;
+      }
+      lastError = err;
+    } finally {
+      decoded?.cleanup();
+    }
   }
+
+  if (await detectHeifFile(file)) {
+    throw new Error("HEIC_UNSUPPORTED");
+  }
+  if (sawUnreadableError) {
+    throw new Error("FILE_UNREADABLE");
+  }
+  if (lastError instanceof Error) {
+    throw lastError;
+  }
+  throw new Error("IMAGE_DECODE_FAILED");
 }

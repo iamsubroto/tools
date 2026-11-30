@@ -18,6 +18,7 @@ import {
   CheckCircle2,
   Download,
   FileImage,
+  FolderOpen,
   Info,
   Lock,
   RefreshCw,
@@ -36,6 +37,7 @@ import {
   DEFAULT_WEBP_QUALITY,
   formatFileSize,
   isAcceptedSourceImage,
+  isAcceptedSourceImageAsync,
   MAX_IMAGE_DIMENSION,
   MAX_SCALE_PERCENT,
   MAX_WEBP_QUALITY,
@@ -43,6 +45,7 @@ import {
   parseDimensionInput,
   parsePercentageInput,
   readImageDimensions,
+  snapshotImageFile,
   toWebpFilename,
   type ConversionResult,
   type ConvertOptions,
@@ -63,6 +66,7 @@ interface QueueItem {
   result: ConversionResult | null;
   resultUrl: string | null;
   errorMessage: string | null;
+  errorCode: string | null;
 }
 
 const QUALITY_PRESETS = [
@@ -94,6 +98,12 @@ function getClientWebpSupport(): boolean {
 }
 function getServerWebpSupport(): boolean {
   return true;
+}
+function getIsAndroidSnapshot(): boolean {
+  return typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
+}
+function getIsAndroidServerSnapshot(): boolean {
+  return false;
 }
 
 function createId(): string {
@@ -131,6 +141,7 @@ export function ImageToWebpClient() {
   const allowEnlargeId = useId();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const deviceFileInputRef = useRef<HTMLInputElement | null>(null);
   const activeUrlsRef = useRef<Set<string>>(new Set());
   const runIdRef = useRef(0);
   const itemsRef = useRef<QueueItem[]>([]);
@@ -139,6 +150,24 @@ export function ImageToWebpClient() {
     subscribeNoop,
     getClientWebpSupport,
     getServerWebpSupport
+  );
+  const isAndroid = useSyncExternalStore(
+    subscribeNoop,
+    getIsAndroidSnapshot,
+    getIsAndroidServerSnapshot
+  );
+
+  // Clear `<input type="file">` ONLY right before opening a new picker—never during/after `onChange`,
+  // which can revoke Android `content://` URI handles before async reads finish.
+  const openFilePicker = useCallback(
+    (useDeviceFiles = false) => {
+      if (!webpSupported) return;
+      const input = useDeviceFiles ? deviceFileInputRef.current : fileInputRef.current;
+      if (!input) return;
+      input.value = "";
+      input.click();
+    },
+    [webpSupported]
   );
 
   // Settings state
@@ -339,7 +368,7 @@ export function ImageToWebpClient() {
         setItems((prev) =>
           prev.map((it) =>
             it.id === target.id
-              ? { ...it, status: "converting", errorMessage: null }
+              ? { ...it, status: "converting", errorMessage: null, errorCode: null }
               : it
           )
         );
@@ -367,22 +396,38 @@ export function ImageToWebpClient() {
                 result,
                 resultUrl: newResultUrl,
                 errorMessage: null,
+                errorCode: null,
               };
             })
           );
         } catch (err) {
           if (runIdRef.current !== myRunId) return;
           const code = err instanceof Error ? err.message : "DECODE_FAILED";
-          const readableError =
-            code === "WEBP_UNSUPPORTED"
-              ? t(
-                  "This browser does not support WebP canvas encoding.",
-                  "এই ব্রাউজার ক্যানভাসের মাধ্যমে WebP এনকোডিং সমর্থন করে না।"
-                )
-              : t(
-                  "Could not decode this image. The file may be corrupted or unsupported.",
-                  "এই ছবিটি ডিকোড করা যায়নি। ফাইলটি ক্ষতিগ্রস্ত হতে পারে।"
-                );
+          let readableError = t(
+            "Could not decode this image. The file may be corrupted or unsupported.",
+            "এই ছবিটি ডিকোড করা যায়নি। ফাইলটি ক্ষতিগ্রস্ত হতে পারে।"
+          );
+          if (code === "WEBP_UNSUPPORTED") {
+            readableError = t(
+              "This browser does not support WebP canvas encoding.",
+              "এই ব্রাউজার ক্যানভাসের মাধ্যমে WebP এনকোডিং সমর্থন করে না।"
+            );
+          } else if (code === "HEIC_UNSUPPORTED") {
+            readableError = t(
+              "HEIC/HEIF photos are not supported by mobile browsers. Convert to JPG or turn off High Efficiency photos in Camera settings.",
+              "এই ছবিটি HEIC/HEIF ফরম্যাটে আছে, যা মোবাইল ব্রাউজার সরাসরি সাপোর্ট করে না। অনুগ্রহ করে JPG হিসেবে সেভ করে চেষ্টা করুন।"
+            );
+          } else if (code === "FILE_UNREADABLE") {
+            readableError = t(
+              "Android Photo Picker did not allow reading this file. Tap 'Browse Device Files' below to pick it from My Files / Internal Storage.",
+              "অ্যান্ড্রয়েড ফটো পিকার থেকে এই ফাইলটি পড়া যায়নি। নিচের 'ডিভাইস ফাইল থেকে বেছে নিন' বাটনে ট্যাপ করে My Files / Downloads থেকে ছবিটি বেছে নিন।"
+            );
+          } else if (code === "CANVAS_UNAVAILABLE" || code === "ENCODE_FAILED") {
+            readableError = t(
+              "This image exceeded your browser's canvas memory limit. Try switching to Custom px (e.g. 1280px) and retry.",
+              "ছবিটি মোবাইল ব্রাউজারের মেমোরি সীমার চেয়ে বড়। অনুগ্রহ করে ছোট পিক্সেল সাইজ (যেমন 1280px) দিয়ে আবার চেষ্টা করুন।"
+            );
+          }
 
           setItems((prev) =>
             prev.map((it) =>
@@ -391,6 +436,7 @@ export function ImageToWebpClient() {
                     ...it,
                     status: "error",
                     errorMessage: readableError,
+                    errorCode: code || "UNKNOWN",
                   }
                 : it
             )
@@ -416,7 +462,19 @@ export function ImageToWebpClient() {
       const rejected: string[] = [];
 
       for (const file of incoming) {
-        if (isAcceptedSourceImage(file)) {
+        const mime = file.type.trim().toLowerCase();
+        // Skip clearly non-image files from unrestricted Android file manager
+        if (
+          mime &&
+          !mime.startsWith("image/") &&
+          mime !== "application/octet-stream"
+        ) {
+          rejected.push(file.name || "Unknown file");
+          continue;
+        }
+        const ok =
+          isAcceptedSourceImage(file) || (await isAcceptedSourceImageAsync(file));
+        if (ok) {
           accepted.push(file);
         } else {
           rejected.push(file.name || "Unknown file");
@@ -426,7 +484,14 @@ export function ImageToWebpClient() {
       setRejectedNames(rejected);
       if (accepted.length === 0) return;
 
-      const newItems: QueueItem[] = accepted.map((file) => ({
+      // Snapshot picked files into memory with multi-method read + Android retry delays
+      // so subsequent "Re-convert all" clicks never lose access to Android `content://` URIs.
+      const snapshotted: File[] = [];
+      for (const rawFile of accepted) {
+        snapshotted.push(await snapshotImageFile(rawFile));
+      }
+
+      const newItems: QueueItem[] = snapshotted.map((file) => ({
         id: createId(),
         file,
         sourcePreviewUrl: createTrackedUrl(file),
@@ -436,12 +501,15 @@ export function ImageToWebpClient() {
         result: null,
         resultUrl: null,
         errorMessage: null,
+        errorCode: null,
       }));
 
       setItems((prev) => [...prev, ...newItems]);
 
-      // Probe first image dimensions immediately if none loaded yet so aspect lock is accurate
-      if (itemsRef.current.length === 0 && newItems[0]) {
+      // Only probe dimensions upfront when batch conversion cannot start immediately.
+      // Otherwise `processItemsSequentially` decodes once and populates dimensions directly,
+      // avoiding double full-resolution decodes on mobile browsers.
+      if (hasValidationError && itemsRef.current.length === 0 && newItems[0]) {
         try {
           const dims = await readImageDimensions(newItems[0].file);
           setItems((prev) =>
@@ -490,6 +558,7 @@ export function ImageToWebpClient() {
       ...it,
       status: "queued" as const,
       errorMessage: null,
+      errorCode: null,
     }));
     setItems(snapshot);
     void processItemsSequentially(snapshot, currentConvertOptions, settingsSignature);
@@ -528,6 +597,9 @@ export function ImageToWebpClient() {
     });
     if (fileInputRef.current) {
       fileInputRef.current.value = "";
+    }
+    if (deviceFileInputRef.current) {
+      deviceFileInputRef.current.value = "";
     }
   };
 
@@ -572,7 +644,7 @@ export function ImageToWebpClient() {
       const zipBlob = await zip.generateAsync({ type: "blob" });
       const zipUrl = URL.createObjectURL(zipBlob);
       triggerBlobDownload(zipUrl, "converted-webp-images.zip");
-      window.setTimeout(() => URL.revokeObjectURL(zipUrl), 2000);
+      window.setTimeout(() => URL.revokeObjectURL(zipUrl), 10000);
     } finally {
       setIsZipping(false);
     }
@@ -603,7 +675,7 @@ export function ImageToWebpClient() {
   const handleDropzoneKeyDown = (e: React.KeyboardEvent<HTMLDivElement>) => {
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault();
-      fileInputRef.current?.click();
+      openFilePicker(false);
     }
   };
 
@@ -969,7 +1041,7 @@ export function ImageToWebpClient() {
               "JPG বা PNG ছবি আপলোড করতে ক্লিক করুন বা ড্র্যাগ অ্যান্ড ড্রপ করুন"
             )}
             aria-disabled={!webpSupported}
-            onClick={() => webpSupported && fileInputRef.current?.click()}
+            onClick={() => openFilePicker(false)}
             onKeyDown={handleDropzoneKeyDown}
             onDragOver={handleDropzoneDragOver}
             onDragEnter={handleDropzoneDragOver}
@@ -983,20 +1055,39 @@ export function ImageToWebpClient() {
                   : "border-slate-300 bg-white hover:border-emerald-400 hover:bg-slate-50/80 dark:border-slate-700 dark:bg-slate-900 dark:hover:border-emerald-500/60 dark:hover:bg-slate-800/50"
             }`}
           >
+            {/* On Android, omit `accept` so Chromium skips the restrictive ACTION_PICK_IMAGES
+                Photo Picker (`content://media/picker/...`) which throws NotReadableError on Samsung One UI / Android 14. */}
             <input
               ref={fileInputRef}
               id={fileInputId}
               type="file"
               multiple
-              accept="image/jpeg,image/png,.jpg,.jpeg,.png"
+              accept={isAndroid ? undefined : "image/jpeg,image/png,.jpg,.jpeg,.png"}
               disabled={!webpSupported}
+              onClick={(e) => e.stopPropagation()}
               onChange={(e) => {
-                if (e.target.files && e.target.files.length > 0) {
-                  void handleIncomingFiles(e.target.files);
-                  e.target.value = "";
+                const files = e.currentTarget.files;
+                if (files && files.length > 0) {
+                  void handleIncomingFiles(Array.from(files));
                 }
               }}
               className="sr-only"
+            />
+            <input
+              ref={deviceFileInputRef}
+              type="file"
+              multiple
+              disabled={!webpSupported}
+              onClick={(e) => e.stopPropagation()}
+              onChange={(e) => {
+                const files = e.currentTarget.files;
+                if (files && files.length > 0) {
+                  void handleIncomingFiles(Array.from(files));
+                }
+              }}
+              className="sr-only"
+              aria-hidden="true"
+              tabIndex={-1}
             />
 
             <span
@@ -1164,7 +1255,6 @@ export function ImageToWebpClient() {
           {items.length > 0 && (
             <ul className="space-y-3" aria-live="polite">
               {items.map((item) => {
-                const previewSrc = item.resultUrl ?? item.sourcePreviewUrl;
                 const outputName =
                   item.result?.outputFilename ?? toWebpFilename(item.file.name);
 
@@ -1173,7 +1263,7 @@ export function ImageToWebpClient() {
                     <div className="flex flex-col gap-4 sm:flex-row sm:items-center">
                       {/* Thumbnail Preview (checkered backdrop shows PNG transparency) */}
                       <div
-                        className="relative h-20 w-24 shrink-0 overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700"
+                        className="relative flex h-20 w-24 shrink-0 items-center justify-center overflow-hidden rounded-xl border border-slate-200 dark:border-slate-700"
                         style={{
                           backgroundImage:
                             "linear-gradient(45deg, rgba(148,163,184,0.18) 25%, transparent 25%), linear-gradient(-45deg, rgba(148,163,184,0.18) 25%, transparent 25%), linear-gradient(45deg, transparent 75%, rgba(148,163,184,0.18) 75%), linear-gradient(-45deg, transparent 75%, rgba(148,163,184,0.18) 75%)",
@@ -1181,14 +1271,31 @@ export function ImageToWebpClient() {
                           backgroundPosition: "0 0, 0 6px, 6px -6px, -6px 0",
                         }}
                       >
-                        <Image
-                          src={previewSrc}
-                          alt={item.file.name}
-                          fill
-                          unoptimized
-                          sizes="96px"
-                          className="object-contain"
-                        />
+                        {item.resultUrl ? (
+                          <Image
+                            src={item.resultUrl}
+                            alt={item.file.name}
+                            fill
+                            unoptimized
+                            sizes="96px"
+                            className="object-contain"
+                          />
+                        ) : item.status === "converting" ? (
+                          <RefreshCw
+                            className="h-5 w-5 animate-spin text-emerald-600 dark:text-emerald-400"
+                            aria-hidden="true"
+                          />
+                        ) : item.status === "error" ? (
+                          <AlertCircle
+                            className="h-5 w-5 text-rose-500 dark:text-rose-400"
+                            aria-hidden="true"
+                          />
+                        ) : (
+                          <FileImage
+                            className="h-5 w-5 text-slate-400 dark:text-slate-500"
+                            aria-hidden="true"
+                          />
+                        )}
                       </div>
 
                       {/* File Info & Metrics */}
@@ -1225,10 +1332,24 @@ export function ImageToWebpClient() {
                         )}
 
                         {item.status === "error" && (
-                          <p className="inline-flex items-center gap-1.5 text-xs font-medium text-rose-600 dark:text-rose-400">
-                            <AlertCircle className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-                            {item.errorMessage}
-                          </p>
+                          <div className="space-y-2">
+                            <p className="inline-flex items-start gap-1.5 text-xs font-medium text-rose-600 dark:text-rose-400">
+                              <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+                              <span>{item.errorMessage}</span>
+                            </p>
+                            {item.errorCode === "FILE_UNREADABLE" && (
+                              <div>
+                                <button
+                                  type="button"
+                                  onClick={() => openFilePicker(true)}
+                                  className="inline-flex min-h-9 items-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-1.5 text-xs font-semibold text-slate-800 transition-colors hover:bg-slate-50 dark:border-slate-700 dark:bg-slate-800 dark:text-slate-100 dark:hover:bg-slate-700"
+                                >
+                                  <FolderOpen className="h-3.5 w-3.5 text-emerald-600 dark:text-emerald-400" aria-hidden="true" />
+                                  {t("Browse Device Files", "ডিভাইস ফাইল থেকে বেছে নিন")}
+                                </button>
+                              </div>
+                            )}
+                          </div>
                         )}
 
                         {item.status === "done" && item.result && (

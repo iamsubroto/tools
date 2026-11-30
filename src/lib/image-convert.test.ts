@@ -6,6 +6,7 @@ import {
   deduplicateFilename,
   formatFileSize,
   isAcceptedSourceImage,
+  isAcceptedSourceImageAsync,
   parseDimensionInput,
   parsePercentageInput,
   toWebpFilename,
@@ -194,5 +195,41 @@ describe("savings & formatting", () => {
     expect(formatFileSize(512)).toBe("512 B");
     expect(formatFileSize(1536)).toBe("1.5 KB");
     expect(formatFileSize(2 * 1024 * 1024)).toBe("2.00 MB");
+  });
+});
+
+describe("mobile safeguards for WebP converter", () => {
+  it("handles generic Android MIME types, image/pjpeg, and extensionless JPG/PNG headers", async () => {
+    expect(
+      isAcceptedSourceImage({ name: "IMG_001.jpg", type: "application/octet-stream" })
+    ).toBe(true);
+    expect(isAcceptedSourceImage({ name: "photo.jpg", type: "image/pjpeg" })).toBe(true);
+    expect(isAcceptedSourceImage({ name: "screen.png", type: "image/*" })).toBe(true);
+
+    const jpgFile = new File([new Uint8Array([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10])], "1000147760", {
+      type: "",
+    });
+    const pngFile = new File(
+      [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])],
+      "screenshot",
+      { type: "" }
+    );
+    const webpFile = new File(
+      [
+        new Uint8Array([
+          0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50,
+        ]),
+      ],
+      "already_webp",
+      { type: "" }
+    );
+    expect(await isAcceptedSourceImageAsync(jpgFile)).toBe(true);
+    expect(await isAcceptedSourceImageAsync(pngFile)).toBe(true);
+    expect(await isAcceptedSourceImageAsync(webpFile)).toBe(false);
+  });
+
+  it("normalizes Bengali digits in dimension and percentage inputs", () => {
+    expect(parseDimensionInput("১২০০")).toEqual({ value: 1200, error: null });
+    expect(parsePercentageInput("৭৫", false)).toEqual({ value: 75, error: null });
   });
 });
