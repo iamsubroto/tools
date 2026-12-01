@@ -1,5 +1,6 @@
 import {
   ArrowLeftRight,
+  Briefcase,
   CalendarDays,
   Camera,
   Code,
@@ -62,6 +63,7 @@ const ICONS: Record<ToolIconKey, LucideIcon> = {
   "maximize-2": Maximize2,
   crop: Crop,
   hash: Hash,
+  briefcase: Briefcase,
 };
 
 const SIZES = {

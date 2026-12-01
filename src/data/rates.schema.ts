@@ -38,6 +38,30 @@ const loanPresetSchema = z.object({
   tenureYears: z.number().positive().max(40),
 });
 
+const pensionRateEntrySchema = z.object({
+  years: z.number().int().min(5).max(25),
+  ratePercent: z.number().min(1).max(100),
+});
+
+const gratuityMultiplierSchema = z.object({
+  minYears: z.number().int().min(5),
+  maxYearsExclusive: z.number().int().positive().nullable(),
+  ratePerTaka: z.number().positive(),
+  labelEn: z.string().min(1),
+  labelBn: z.string().min(1),
+});
+
+const officialRuleRefSchema = z.object({
+  id: z.string().min(1),
+  titleEn: z.string().min(1),
+  titleBn: z.string().min(1),
+  circularRef: z.string().min(1),
+  authority: z.string().min(1),
+  effectiveDate: z.string().min(1),
+  lastVerified: z.string().min(1),
+  sourceUrl: z.string().url(),
+});
+
 export const ratesSchema = z.object({
   meta: z.object({
     schemaVersion: z.string().min(1),
@@ -81,6 +105,60 @@ export const ratesSchema = z.object({
     bcsMinYears: z.number().int().positive(),
     bcsMaxYears: z.number().int().positive(),
   }),
+  govtPensionBd: z.object({
+    lastUpdated: z.string().min(1),
+    officialSource: z.string().min(1),
+    officialSourceUrl: z.string().url(),
+    mandatorySurrenderRatio: z.number().min(0).max(1),
+    pensionRateTable: z.array(pensionRateEntrySchema).length(21),
+    gratuityMultipliers: z.array(gratuityMultiplierSchema).min(4),
+    minQualifyingYears: z.object({
+      superannuation: z.number().int().positive(),
+      voluntary: z.number().int().positive(),
+      invalid: z.number().int().positive(),
+      compulsory: z.number().int().positive(),
+      deathInService: z.number().int().positive(),
+      postAbolition: z.number().int().positive(),
+    }),
+    retirementAge: z.object({
+      general: z.number().int().positive(),
+      freedomFighter: z.number().int().positive(),
+    }),
+    minimumMonthlyNetPension: z.object({
+      currentAmount: z.number().positive(),
+      currentEffectiveFrom: z.string().min(1),
+      legacyAmount: z.number().positive(),
+    }),
+    allowances: z.object({
+      medicalUnder65: z.number().nonnegative(),
+      medical65AndAbove: z.number().nonnegative(),
+      medicalAgeThreshold: z.number().int().positive(),
+      festivalCountPerYear: z.number().int().nonnegative(),
+      nababarshaPercentOfNetPension: z.number().min(0).max(100),
+      annualIncrementPercent: z.number().min(0).max(100),
+    }),
+    leaveEncashment: z.object({
+      maxPrlMonths: z.number().int().positive(),
+      maxLumpGrantMonths: z.number().int().positive(),
+      daysPerMonth: z.number().int().positive(),
+      halfPayConversionRatio: z.number().int().positive(),
+    }),
+    bkkb: z.object({
+      revisionEffectiveFrom: z.string().min(1),
+      groupInsuranceCurrent: z.number().positive(),
+      groupInsuranceLegacy: z.number().positive(),
+      monthlyWelfareCurrent: z.number().positive(),
+      monthlyWelfareLegacy: z.number().positive(),
+      monthlyWelfareMaxYears: z.number().int().positive(),
+      postRetirementDeathEligibilityYears: z.number().int().positive(),
+      burialGrantEmployeeCurrent: z.number().positive(),
+      burialGrantEmployeeLegacy: z.number().positive(),
+      burialGrantDependent: z.number().positive(),
+      medicalAidGeneralMax: z.number().positive(),
+      medicalAidCriticalMax: z.number().positive(),
+    }),
+    references: z.array(officialRuleRefSchema).min(5),
+  }),
 });
 
 export type RatesConfig = z.infer<typeof ratesSchema>;
@@ -91,3 +169,5 @@ export type SanchayapatraSchemeConfig = z.infer<
 export type VatBdConfig = RatesConfig["vatBd"];
 export type LoanPresetsBdConfig = RatesConfig["loanPresetsBd"];
 export type GovtJobAgeLimitConfig = RatesConfig["govtJobAgeLimit"];
+export type GovtPensionBdConfig = RatesConfig["govtPensionBd"];
+export type OfficialRuleReference = z.infer<typeof officialRuleRefSchema>;

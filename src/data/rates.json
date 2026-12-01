@@ -1,7 +1,7 @@
 {
   "meta": {
-    "schemaVersion": "1.1.0",
-    "lastGlobalAudit": "2026-11-23"
+    "schemaVersion": "1.2.0",
+    "lastGlobalAudit": "2026-11-30"
   },
   "sanchayapatra": {
     "lastUpdated": "2026-07-01",
@@ -181,5 +181,171 @@
     "generalMaxYears": 32,
     "bcsMinYears": 21,
     "bcsMaxYears": 32
+  },
+  "govtPensionBd": {
+    "lastUpdated": "2026-11-30",
+    "officialSource": "Finance Division (Ministry of Finance), MOPA, CAFO & BKKB",
+    "officialSourceUrl": "https://mof.gov.bd",
+    "mandatorySurrenderRatio": 0.5,
+    "pensionRateTable": [
+      { "years": 5, "ratePercent": 21 },
+      { "years": 6, "ratePercent": 24 },
+      { "years": 7, "ratePercent": 27 },
+      { "years": 8, "ratePercent": 30 },
+      { "years": 9, "ratePercent": 33 },
+      { "years": 10, "ratePercent": 36 },
+      { "years": 11, "ratePercent": 39 },
+      { "years": 12, "ratePercent": 43 },
+      { "years": 13, "ratePercent": 47 },
+      { "years": 14, "ratePercent": 51 },
+      { "years": 15, "ratePercent": 54 },
+      { "years": 16, "ratePercent": 58 },
+      { "years": 17, "ratePercent": 61 },
+      { "years": 18, "ratePercent": 65 },
+      { "years": 19, "ratePercent": 69 },
+      { "years": 20, "ratePercent": 72 },
+      { "years": 21, "ratePercent": 76 },
+      { "years": 22, "ratePercent": 79 },
+      { "years": 23, "ratePercent": 83 },
+      { "years": 24, "ratePercent": 87 },
+      { "years": 25, "ratePercent": 90 }
+    ],
+    "gratuityMultipliers": [
+      {
+        "minYears": 5,
+        "maxYearsExclusive": 10,
+        "ratePerTaka": 265,
+        "labelEn": "5 to less than 10 years",
+        "labelBn": "৫ বছর বা তদূর্ধ্ব কিন্তু ১০ বছরের কম"
+      },
+      {
+        "minYears": 10,
+        "maxYearsExclusive": 15,
+        "ratePerTaka": 260,
+        "labelEn": "10 to less than 15 years",
+        "labelBn": "১০ বছর বা তদূর্ধ্ব কিন্তু ১৫ বছরের কম"
+      },
+      {
+        "minYears": 15,
+        "maxYearsExclusive": 20,
+        "ratePerTaka": 245,
+        "labelEn": "15 to less than 20 years",
+        "labelBn": "১৫ বছর বা তদূর্ধ্ব কিন্তু ২০ বছরের কম"
+      },
+      {
+        "minYears": 20,
+        "maxYearsExclusive": null,
+        "ratePerTaka": 230,
+        "labelEn": "20 years and above",
+        "labelBn": "২০ বছর ও তদূর্ধ্ব"
+      }
+    ],
+    "minQualifyingYears": {
+      "superannuation": 5,
+      "voluntary": 25,
+      "invalid": 5,
+      "compulsory": 5,
+      "deathInService": 5,
+      "postAbolition": 5
+    },
+    "retirementAge": {
+      "general": 59,
+      "freedomFighter": 60
+    },
+    "minimumMonthlyNetPension": {
+      "currentAmount": 10000,
+      "currentEffectiveFrom": "2026-07-01",
+      "legacyAmount": 3000
+    },
+    "allowances": {
+      "medicalUnder65": 1500,
+      "medical65AndAbove": 2500,
+      "medicalAgeThreshold": 65,
+      "festivalCountPerYear": 2,
+      "nababarshaPercentOfNetPension": 20,
+      "annualIncrementPercent": 5
+    },
+    "leaveEncashment": {
+      "maxPrlMonths": 12,
+      "maxLumpGrantMonths": 18,
+      "daysPerMonth": 30,
+      "halfPayConversionRatio": 2
+    },
+    "bkkb": {
+      "revisionEffectiveFrom": "2025-08-19",
+      "groupInsuranceCurrent": 300000,
+      "groupInsuranceLegacy": 200000,
+      "monthlyWelfareCurrent": 3000,
+      "monthlyWelfareLegacy": 2000,
+      "monthlyWelfareMaxYears": 15,
+      "postRetirementDeathEligibilityYears": 10,
+      "burialGrantEmployeeCurrent": 50000,
+      "burialGrantEmployeeLegacy": 30000,
+      "burialGrantDependent": 20000,
+      "medicalAidGeneralMax": 60000,
+      "medicalAidCriticalMax": 300000
+    },
+    "references": [
+      {
+        "id": "pension-gratuity-table-2015",
+        "titleEn": "Revised Pension Rate Table (5–25+ Years, up to 90%) & Gratuity Multipliers (265/260/245/230)",
+        "titleBn": "পেনশনের হার (৫–২৫+ বছর, সর্বোচ্চ ৯০%) ও আনুতোষিক হার (২৬৫/২৬০/২৪৫/২৩০)",
+        "circularRef": "Finance Division Memo No. 07.00.0000.171.13.006.15-81 (14 Oct 2015)",
+        "authority": "Finance Division, Ministry of Finance",
+        "effectiveDate": "2015-07-01",
+        "lastVerified": "2026-11-30",
+        "sourceUrl": "https://mof.gov.bd"
+      },
+      {
+        "id": "mandatory-50-surrender-2017",
+        "titleEn": "Abolition of 100% Pension Surrender & Mandatory 50% Commutation Rule",
+        "titleBn": "১০০% পেনশন সমর্পণ বাতিল ও বাধ্যতামূলক ৫০% সমর্পণ বিধি",
+        "circularRef": "Finance Division Memo No. 07.00.0000.171.13.012.16-05 (09 Jan 2017)",
+        "authority": "Finance Division, Ministry of Finance",
+        "effectiveDate": "2017-07-01",
+        "lastVerified": "2026-11-30",
+        "sourceUrl": "https://mof.gov.bd"
+      },
+      {
+        "id": "pay-order-2026-min-pension",
+        "titleEn": "Minimum Monthly Net Pension Floor (৳10,000 from July 2026; legacy ৳3,000)",
+        "titleBn": "ন্যূনতম মাসিক নিট পেনশন (জুলাই ২০২৬ থেকে ৳১০,০০০; পূর্বের ৳৩,০০০)",
+        "circularRef": "Service (Pay and Allowances) Order, 2026 — Finance Division Gazette",
+        "authority": "Finance Division, Ministry of Finance",
+        "effectiveDate": "2026-07-01",
+        "lastVerified": "2026-11-30",
+        "sourceUrl": "https://mof.gov.bd"
+      },
+      {
+        "id": "prl-lump-grant-bsr",
+        "titleEn": "PRL (Up to 12 Months) & Earned Leave Encashment / Lump Grant (Up to 18 Months Basic Pay)",
+        "titleBn": "অবসরোত্তর ছুটি (সর্বোচ্চ ১২ মাস) ও অর্জিত ছুটি নগদায়ন / লাম্প গ্রান্ট (সর্বোচ্চ ১৮ মাস)",
+        "circularRef": "Public Servants (Retirement) Act, 1974 (Sec. 7), BSR Part-1 & Finance Division Circulars",
+        "authority": "Ministry of Public Administration (MOPA) & Finance Division",
+        "effectiveDate": "2018-07-01",
+        "lastVerified": "2026-11-30",
+        "sourceUrl": "https://mopa.gov.bd"
+      },
+      {
+        "id": "bkkb-revision-2025",
+        "titleEn": "BKKB Group Insurance (৳3 Lakh), Monthly Welfare Grant (৳3,000) & Burial Grant (৳50,000)",
+        "titleBn": "বিকেকেবি যৌথবীমা (৳৩ লক্ষ), মাসিক কল্যাণ অনুদান (৳৩,০০০) ও দাফন অনুদান (৳৫০,০০০)",
+        "circularRef": "MOPA / BKKB Revised Welfare & Group Insurance Circular (19 Aug 2025)",
+        "authority": "Bangladesh Employees Welfare Board (BKKB)",
+        "effectiveDate": "2025-08-19",
+        "lastVerified": "2026-11-30",
+        "sourceUrl": "https://www.bkkb.gov.bd"
+      },
+      {
+        "id": "post-retirement-allowances",
+        "titleEn": "Pensioner Medical Allowance (৳1,500 / ৳2,500), Festival, Nababarsha & 5% Annual Increment",
+        "titleBn": "চিকিৎসা ভাতা (৳১,৫০০ / ৳২,৫০০), উৎসব ভাতা, নববর্ষ ভাতা ও বার্ষিক ৫% ইনক্রিমেন্ট",
+        "circularRef": "Finance Division Pension Allowance Rules & CAFO Pension Disbursement Guidelines",
+        "authority": "Finance Division & CAFO (Pension and Fund Management)",
+        "effectiveDate": "2015-07-01",
+        "lastVerified": "2026-11-30",
+        "sourceUrl": "https://cafopfm.gov.bd"
+      }
+    ]
   }
 }

@@ -37,7 +37,8 @@ export type ToolIconKey =
   | "image"
   | "maximize-2"
   | "crop"
-  | "hash";
+  | "hash"
+  | "briefcase";
 
 export interface ToolDefinition {
   slug: string;
@@ -138,9 +139,50 @@ export const TOOLS: ToolDefinition[] = [
       "সঞ্চয়পত্র",
     ],
     relatedSlugs: [
+      "bd-govt-pension-calculator",
       "dps-fdr-calculator",
       "bd-income-tax-calculator",
-      "zakat-calculator-bd",
+    ],
+  },
+  {
+    slug: "bd-govt-pension-calculator",
+    category: "finance",
+    phase: 1,
+    status: "live",
+    icon: "briefcase",
+    titleEn: "BD Govt Pension & Retirement Calculator",
+    titleBn: "সরকারি চাকরিজীবী পেনশন ও অবসর ক্যালকুলেটর",
+    shortDescEn:
+      "Calculate monthly pension, 50% gratuity, 18-month PRL lump grant & conditional BKKB welfare benefits under official Finance Division rules.",
+    shortDescBn:
+      "সর্বশেষ মূল বেতন ও চাকরিকাল অনুযায়ী মাসিক পেনশন, এককালীন আনুতোষিক, ১৮ মাসের লাম্প গ্রান্ট ও বিকেকেবি সুবিধা হিসাব করুন।",
+    keywords: [
+      "pension",
+      "govt pension",
+      "bangladesh government pension",
+      "retirement calculator bd",
+      "gratuity",
+      "lump grant",
+      "prl",
+      "leave encashment",
+      "bkkb",
+      "group insurance",
+      "welfare fund",
+      "cafo",
+      "finance division",
+      "পেনশন",
+      "সরকারি পেনশন",
+      "অবসর সুবিধা",
+      "আনুতোষিক",
+      "গ্র্যাচুইটি",
+      "লাম্প গ্রান্ট",
+      "পিআরএল",
+      "বিকেকেবি",
+    ],
+    relatedSlugs: [
+      "sanchayapatra-calculator",
+      "age-calculator",
+      "number-to-words",
     ],
   },
   {

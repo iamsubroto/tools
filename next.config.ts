@@ -40,6 +40,16 @@ const nextConfig: NextConfig = {
         destination: "/gold-vori-calculator-bd",
         permanent: true,
       },
+      {
+        source: "/pension-calculator-bd",
+        destination: "/bd-govt-pension-calculator",
+        permanent: true,
+      },
+      {
+        source: "/govt-pension-calculator-bd",
+        destination: "/bd-govt-pension-calculator",
+        permanent: true,
+      },
     ];
 
     const fromHost = process.env.REDIRECT_FROM_HOST?.trim();
