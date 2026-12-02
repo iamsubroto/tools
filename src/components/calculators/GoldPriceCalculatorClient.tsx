@@ -1,6 +1,6 @@
 "use client";
 
-import { useId, useMemo, useState } from "react";
+import { useId, useMemo, useState, useSyncExternalStore } from "react";
 import {
   AlertCircle,
   Calculator,
@@ -89,6 +89,48 @@ const WEIGHT_PRESETS: WeightPreset[] = [
   },
 ];
 
+const PRICE_STORAGE_KEYS: Record<PreciousMetal, string> = {
+  gold: "toolsbd_gold_price_per_bhori",
+  silver: "toolsbd_silver_price_per_bhori",
+};
+const PRICE_CHANGE_EVENT = "toolsbd-metal-price-change";
+const memoryPrices: Record<PreciousMetal, string> = { gold: "", silver: "" };
+
+function subscribeStoredPrice(callback: () => void): () => void {
+  window.addEventListener("storage", callback);
+  window.addEventListener(PRICE_CHANGE_EVENT, callback);
+  return () => {
+    window.removeEventListener("storage", callback);
+    window.removeEventListener(PRICE_CHANGE_EVENT, callback);
+  };
+}
+
+function getStoredPriceSnapshot(metal: PreciousMetal): string {
+  try {
+    return window.localStorage.getItem(PRICE_STORAGE_KEYS[metal]) ?? "";
+  } catch {
+    return memoryPrices[metal];
+  }
+}
+
+function getServerPriceSnapshot(): string {
+  return "";
+}
+
+function setStoredPrice(metal: PreciousMetal, value: string): void {
+  memoryPrices[metal] = value;
+  try {
+    if (value === "") {
+      window.localStorage.removeItem(PRICE_STORAGE_KEYS[metal]);
+    } else {
+      window.localStorage.setItem(PRICE_STORAGE_KEYS[metal], value);
+    }
+  } catch {
+    // Ignore storage access errors in private mode; memoryPrices fallback handles it
+  }
+  window.dispatchEvent(new Event(PRICE_CHANGE_EVENT));
+}
+
 function blockNegativeKey(e: React.KeyboardEvent<HTMLInputElement>) {
   if (e.key === "-" || e.key === "e" || e.key === "E" || e.key === "+") {
     e.preventDefault();
@@ -113,7 +155,12 @@ export function GoldPriceCalculatorClient() {
   const [anaText, setAnaText] = useState<string>("");
   const [rotiText, setRotiText] = useState<string>("");
   const [pointText, setPointText] = useState<string>("");
-  const [priceText, setPriceText] = useState<string>("");
+  const priceText = useSyncExternalStore(
+    subscribeStoredPrice,
+    () => getStoredPriceSnapshot(metal),
+    getServerPriceSnapshot
+  );
+  const setPriceText = (next: string) => setStoredPrice(metal, next);
   const [includeMakingCharge, setIncludeMakingCharge] =
     useState<boolean>(false);
   const [makingChargeText, setMakingChargeText] = useState<string>("");
@@ -544,10 +591,10 @@ export function GoldPriceCalculatorClient() {
             ) : (
               <p className="mt-1 min-h-[1.1rem] text-xs text-slate-500 dark:text-slate-400">
                 {result.pricePerBhori > 0
-                  ? formatBDTInWords(result.pricePerBhori, locale)
+                  ? `${formatBDTInWords(result.pricePerBhori, locale)} · ${t("Saved in browser", "ব্রাউজারে সংরক্ষিত")}`
                   : t(
-                      "Enter today's rate manually — no hardcoded or fake prices.",
-                      "আজকের বাজারদর নিজে লিখুন — কোনো অনুমানকৃত দাম দেওয়া নেই।"
+                      "Enter today's rate manually — last entered price is saved in your browser.",
+                      "আজকের বাজারদর নিজে লিখুন — সর্বশেষ দাম আপনার ব্রাউজারে সংরক্ষিত থাকবে।"
                     )}
               </p>
             )}
